@@ -175,10 +175,12 @@ app/
 ├── main.py                     Streamlit entry point
 ├── state.py                    AgentState TypedDict + Phase constants
 ├── agents/orchestrator.py      create_react_agent + ALL_SKILLS list
-├── agents/evaluator.py         C5 gpt-4o eval judge
+├── evals/evaluator.py          C5 gpt-4o eval judge
+├── observability/              LangSmith tracing + AI cost / token tracking
+├── tasks/                      long-running asyncio loops (poller, optimizer)
 ├── skills/                     requirements, design, sandbox, provisioning,
 │                               deployment, monitoring, optimization
-├── rag/                        QdrantClient, OpenAIEmbeddings, retriever, ingest
+├── context/                    QdrantClient + embeddings; indexers / retrievers / memory
 ├── mcp/terraform.py            hashicorp/terraform-mcp-server subprocess wrapper
 ├── mcp/aws.py                  awslabs/aws-mcp-server subprocess wrapper
 ├── db/schemas.py               AppRequirements, AppDesign, InfraConfig Pydantic models

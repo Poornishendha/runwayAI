@@ -44,7 +44,7 @@ Build an Agentic Infrastructure SaaS where Solutions Architects, Product Manager
 | Terraform plan generated post-selection | < 60 seconds |
 | Infra live after terraform apply | < 10 minutes |
 | Dashboard metric refresh from CloudWatch | Every 30 seconds |
-| LLM token tracking variance vs actual Anthropic API response | < 5% per-request |
+| LLM token tracking variance vs actual OpenAI API `usage_metadata` | < 5% per-request |
 | Optimization recommendations per monitoring cycle | ≥ 1 per 5-minute window |
 | Full demo flow (NL → deployed → recommendation) | < 12 minutes |
 | Persona-appropriate UI: SA sees HCL, PM sees cost delta, Vibecoder sees one button | All 3 personas demonstrable |
@@ -160,6 +160,8 @@ Phase 5: MONITORING + RECOMMENDATIONS (in-app)
   Optimization recommendations shown alongside metrics
   All within the same interface — no separate tool
 ```
+
+> **Phase numbering note:** this 5-phase FR flow maps onto the 6 UI `Phase` constants in `app/state.py` — FR Phase 4 spans `INFRA_SELECT` + `DEPLOYMENT`; FR Phase 5 = `MONITORING` (matches Step 0 and summary.md's 6-phase flow).
 
 ---
 
@@ -324,10 +326,10 @@ Phase 5: MONITORING + RECOMMENDATIONS (in-app)
 
 | Agent Output | Evaluator | Scoring | Trigger Mode |
 |---|---|---|---|
-| NL param extraction | Claude `claude-opus-4-8` as judge | 5-point per extracted field: correct type, correct value range, no hallucinated params | Synchronous — blocks pipeline if avg score < 3; re-prompts user for missing context |
-| Infra recommendation (3 configs) | Claude `claude-opus-4-8` as judge | 3 sub-scores (1–5): fits use_case + DAU constraints, cost estimate within AWS Pricing API range, trade-off summary accurate | Async — warning badge on recommendation card if avg score < 3.5 |
-| Terraform HCL correctness | `terraform validate` (deterministic) | Binary pass/fail; tracked per config type (EC2 ASG, Lambda, RDS Multi-AZ) | Synchronous — blocks `terraform apply`; re-generates HCL with validation error injected into Claude prompt |
-| Optimization recommendation | Claude `claude-opus-4-8` as judge | 3 sub-scores (1–5): grounded in observed metric values, savings estimate arithmetically plausible, implementation steps actionable without ambiguity | Async — suppressed from UI if avg score < 3 |
+| NL param extraction | `gpt-4o` as judge | 5-point per extracted field: correct type, correct value range, no hallucinated params | Synchronous — blocks pipeline if avg score < 3; re-prompts user for missing context |
+| Infra recommendation (3 configs) | `gpt-4o` as judge | 3 sub-scores (1–5): fits use_case + DAU constraints, cost estimate within AWS Pricing API range, trade-off summary accurate | Async — warning badge on recommendation card if avg score < 3.5 |
+| Terraform HCL correctness | `terraform validate` (deterministic) | Binary pass/fail; tracked per config type (EC2 ASG, Lambda, RDS Multi-AZ) | Synchronous — blocks `terraform apply`; re-generates HCL with validation error injected into gpt-4o prompt |
+| Optimization recommendation | `gpt-4o` as judge | 3 sub-scores (1–5): grounded in observed metric values, savings estimate arithmetically plausible, implementation steps actionable without ambiguity | Async — suppressed from UI if avg score < 3 |
 
 **Eval judge prompt structure:**
 ```
@@ -366,7 +368,7 @@ User:   Original input: [NL input or 30-min metric snapshot]
 - Apply mid-failure: surface `terraform show` state diff, offer "Destroy partial resources" button before any retry
 
 **Agent reasoning failures:**
-- Claude API error or timeout: surface explicit error card with retry button; no silent empty recommendations
+- OpenAI API error or timeout: surface explicit error card with retry button; no silent empty recommendations
 - `awslabs/aws-mcp-server` health check failure post-apply: never emit "Infrastructure Live" until all checks pass; surface per-resource status (EC2: ✓, RDS: ⏳, ALB: ✓)
 
 ---
@@ -380,12 +382,14 @@ Track every AI API call made by the orchestrator and eval judge. Non-AI infra co
 
 | AI Cost Source | Tracking Method | Unit Cost |
 |---|---|---|
-| Claude `claude-sonnet-4-6` — NL extraction | `usage.input_tokens` + `usage.output_tokens` per Anthropic API response; tagged `operation_type: nl_extraction` | $3/1M input, $15/1M output |
-| Claude `claude-sonnet-4-6` — HCL generation | Same extraction; tagged `operation_type: hcl_generation` | $3/1M input, $15/1M output |
-| Claude `claude-sonnet-4-6` — recommendation engine | Same extraction; tagged `operation_type: recommendation` | $3/1M input, $15/1M output |
-| Claude `claude-sonnet-4-6` — monitoring analysis | Same extraction; tagged `operation_type: monitoring_analysis` | $3/1M input, $15/1M output |
-| Claude `claude-opus-4-8` — eval judge | Same extraction; tagged `operation_type: eval_judge` | $15/1M input, $75/1M output |
-| AWS Bedrock (if Bedrock model selected by user) | Intercept `InvokeModel` response; extract `inputTokenCount` + `outputTokenCount` from response metadata | Per-model Bedrock pricing |
+| `gpt-4o` — requirements extraction | `response.usage_metadata` input/output tokens per call; tagged `operation_type: requirements` | $2.50/1M input, $10/1M output |
+| `gpt-4o` — application design | Same extraction; tagged `operation_type: design` | $2.50/1M input, $10/1M output |
+| `gpt-4o` — sandbox code generation | Same extraction; tagged `operation_type: sandbox` | $2.50/1M input, $10/1M output |
+| `gpt-4o` — HCL generation | Same extraction; tagged `operation_type: hcl` | $2.50/1M input, $10/1M output |
+| `gpt-4o` — recommendation engine | Same extraction; tagged `operation_type: recommendation` | $2.50/1M input, $10/1M output |
+| `gpt-4o` — monitoring analysis | Same extraction; tagged `operation_type: monitoring_analysis` | $2.50/1M input, $10/1M output |
+| `gpt-4o` — eval judge | Same extraction; tagged `operation_type: eval` | $2.50/1M input, $10/1M output |
+| `text-embedding-3-small` — embeddings | Token count per embedding call | $0.02/1M tokens |
 
 **Storage:** DynamoDB table `ai_cost_events`
 - Schema: `{cost_id (UUID), session_id, operation_type, model, input_tokens, output_tokens, cost_usd, prompt_hash, timestamp}`
@@ -398,7 +402,7 @@ Track every AI API call made by the orchestrator and eval judge. Non-AI infra co
 
 **AI cost dashboard panel:**
 - Real-time cost breakdown by `operation_type`: NL extraction vs HCL generation vs recommendation vs monitoring analysis vs eval judge
-- Per-model cost split: `claude-sonnet-4-6` vs `claude-opus-4-8` vs Bedrock
+- Per-model cost split: `gpt-4o` vs `text-embedding-3-small`
 - Hourly AI burn rate chart (last 24 hours)
 - Projected daily AI total vs daily budget
 - Per-session AI cost: total AI spend to serve each user session
@@ -413,7 +417,7 @@ Track every AI API call made by the orchestrator and eval judge. Non-AI infra co
 
 **Platform credentials (SaaS app's own AWS access):**
 - IAM instance profile on the EC2 host running the backend; no hardcoded credentials anywhere in code
-- Anthropic API key stored in AWS Secrets Manager at path `infra-saas/anthropic-api-key`; fetched once via `boto3` `get_secret_value` at startup, not per-request
+- OpenAI API key stored in AWS Secrets Manager at path `infra-saas/openai-api-key`; fetched once via `boto3` `get_secret_value` at startup, not per-request
 
 **User credentials (for provisioning user's target infra):**
 - Accepted as session-scoped env vars (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`) injected into `hashicorp/terraform-mcp-server` subprocess at runtime
@@ -458,7 +462,7 @@ Track every AI API call made by the orchestrator and eval judge. Non-AI infra co
 ### C1: Orchestrator Agent
 *Brain of the system — drives all four phases via LangGraph state machine and LangChain tool use.*
 
-**Technology:** LangGraph `StateGraph` + LangChain `ChatAnthropic(model="claude-sonnet-4-6")` + LangChain `@tool` decorators
+**Technology:** LangGraph `StateGraph` + LangChain `ChatOpenAI(model="gpt-4o")` + LangChain `@tool` decorators
 
 **LangGraph `StateGraph` phase nodes:**
 ```
@@ -480,7 +484,7 @@ Edges: conditional edges check AgentState.phase;
        to pause graph execution until Streamlit button clicked
 ```
 
-**LangChain `@tool` registry (bound to `ChatAnthropic`):**
+**LangChain `@tool` registry (bound to `ChatOpenAI`):**
 
 | Tool | Delegates To | Purpose |
 |---|---|---|
@@ -492,9 +496,9 @@ Edges: conditional edges check AgentState.phase;
 | `check_infra_health(resources)` | C3 → `awslabs/aws-mcp-server` | Post-deploy health verification |
 | `get_cloudwatch_metrics(resources)` | C4 → `awslabs/aws-mcp-server` | Pull 30s CloudWatch snapshot |
 | `generate_optimization(metrics)` | C4 | Produce recommendation from 30-min metric window |
-| `run_eval(output, eval_type)` | C5 | Score output via `claude-opus-4-8` judge |
+| `run_eval(output, eval_type)` | C5 | Score output via `gpt-4o` judge |
 | `track_ai_cost(usage, op_type)` | C5 | Log token usage to DynamoDB `ai_cost_events` |
-| `query_semantic_cache(prompt)` | C7: Qdrant | Check cache before any Claude call |
+| `query_semantic_cache(prompt)` | C7: Qdrant | Check cache before any LLM call *(stretch — P2-9)* |
 | `store_semantic_cache(prompt, response)` | C7: Qdrant | Store response post-call |
 
 **Approval gate:** LangGraph `interrupt()` suspends graph at human-in-the-loop nodes; Streamlit `st.button("Approve")` click resumes graph via `graph.invoke(Command(resume=True), config)` — no polling needed.
@@ -504,7 +508,7 @@ Edges: conditional edges check AgentState.phase;
 ### C2: Infra Design Engine
 *Converts NL requirements into 3 priced, ranked AWS infrastructure configurations.*
 
-**Technology:** Claude `claude-sonnet-4-6` JSON-mode + `boto3` `pricing.get_products`
+**Technology:** `ChatOpenAI(model="gpt-4o")` structured output + `boto3` `pricing.get_products`
 
 **Sub-component A — NL Extractor:**
 - Input: raw NL string
@@ -514,7 +518,7 @@ Edges: conditional edges check AgentState.phase;
 
 **Sub-component B — Recommendation Generator:**
 - `boto3` `pricing.get_products` calls: EC2 (filter `instanceType`, `location`, `operatingSystem=Linux`, `tenancy=Shared`), RDS (filter `instanceType`, `databaseEngine`, `deploymentOption`), ElastiCache (`cacheNodeType`), ALB ($0.008/LCU-hour fixed)
-- LLM cost: Anthropic pricing table hardcoded, refreshed monthly in config
+- LLM cost: OpenAI pricing table hardcoded, refreshed monthly in config
 - Output: 3 ranked configs (Cost-Optimized / Latency-Optimized / Balanced) — each with itemized monthly cost, p95 latency estimate, scalability ceiling, 3-sentence trade-off
 - Async eval (C5): warning badge if avg recommendation score < 3.5
 - Persona adapter: SA → full resource table | PM → cost comparison + risk badge | Vibecoder → single pre-selected card with one CTA
@@ -524,14 +528,14 @@ Edges: conditional edges check AgentState.phase;
 ### C3: Provisioning Engine
 *Generates Terraform HCL and executes against real AWS via MCP servers with approval gates at every step.*
 
-**Technology:** Claude `claude-sonnet-4-6` (HCL generation) + `hashicorp/terraform-mcp-server` + `awslabs/aws-mcp-server`
+**Technology:** `ChatOpenAI(model="gpt-4o")` (HCL generation) + `hashicorp/terraform-mcp-server` + `awslabs/aws-mcp-server`
 
 **Sub-component A — HCL Generator:**
 - Input: user-selected config object from C2
-- Uses cached skeleton templates (~60% token reduction); Claude fills resource-specific values
+- Uses cached skeleton templates (~60% token reduction); gpt-4o fills resource-specific values
 - 7 modules generated: `vpc` (CIDR `10.0.0.0/16`, 2 public + 2 private subnets, IGW, NAT GW), `compute` (EC2 ASG with launch template OR Lambda + function URL), `database` (RDS Multi-AZ OR DynamoDB with autoscaling), `storage` (S3 + versioning + Intelligent-Tiering lifecycle), `iam` (least-privilege instance profile), `monitoring` (CloudWatch log groups + alarms + SNS topic), `secrets` (Secrets Manager placeholders)
 - S3 backend + workspace `{session_id}-{stack_name}` auto-injected into `provider.tf`
-- Sync eval: `terraform_validate` via `hashicorp/terraform-mcp-server`; fail → error injected into Claude prompt → regenerate (max 2 retries)
+- Sync eval: `terraform_validate` via `hashicorp/terraform-mcp-server`; fail → error injected into gpt-4o prompt → regenerate (max 2 retries)
 
 **Sub-component B — Terraform Executor (`hashicorp/terraform-mcp-server`):**
 ```
@@ -544,7 +548,7 @@ terraform_apply (15-min hard timeout) → stream stdout/stderr line-by-line
 **Sub-component C — Health Checker (`awslabs/aws-mcp-server`):**
 - 10s polling loop, max 60 attempts post-apply
 - Checks: EC2 `describe_instance_status` → `ok`, RDS `describe_db_instances` → `available`, ALB `describe_target_health` → all targets `healthy`, IAM `simulate_principal_policy` → required actions allowed
-- "Infrastructure Live" WebSocket event emitted only when all 4 pass; per-resource status streamed throughout
+- "Infrastructure Live" status emitted (Streamlit `st.status`) only when all 4 pass; per-resource status shown throughout
 
 ---
 
@@ -556,21 +560,21 @@ terraform_apply (15-min hard timeout) → stream stdout/stderr line-by-line
 **Sub-component A — CloudWatch Poller (`asyncio.create_task`, 30s interval):**
 - `awslabs/aws-mcp-server` `cloudwatch_get_metric_statistics`
 - Metrics: EC2 `CPUUtilization`/`MemoryUtilization`/`NetworkIn`/`NetworkOut`, RDS `DatabaseConnections`/`ReadLatency`/`WriteLatency`, ALB `TargetResponseTime`/`HTTPCode_Target_5XX_Count`/`RequestCount`, Lambda `Duration`/`Errors`/`Throttles`
-- Pushes snapshot to frontend via WebSocket `{type: "metrics", data: {...}}`
+- Updates `AgentState.metrics_snapshot`; Streamlit `st_autorefresh(30s)` rerun renders the latest snapshot
 - `boto3` `ce.get_cost_and_usage` hourly for actual infra spend vs `monthly_budget_usd`
 
 **Sub-component B — Token Interceptor:**
-- Wraps `anthropic.Anthropic().messages.create()`: extracts `response.usage.input_tokens` + `output_tokens` + `model` on every call → emits to C5 AI Cost Tracker with `operation_type` from orchestrator context
+- Wraps every `ChatOpenAI` invocation: extracts `response.usage_metadata` `input_tokens` + `output_tokens` + `model` on every call → emits to C5 AI Cost Tracker with `operation_type` from orchestrator context
 - `httpx.AsyncClient` middleware: intercepts external API calls, reads token headers (`x-ratelimit-used-tokens`), writes to DynamoDB `api_token_events` `{event_id, session_id, service, endpoint, tokens_sent, tokens_received, cost_usd, timestamp}` with 30-day TTL
 
 **Sub-component C — Anomaly Detector (inline, after each poll):**
 - 5-min rolling baseline per metric maintained in-process dict
 - Triggers: LLM token burn > 2× baseline, API token burn > 2× baseline, p95 latency > `latency_slo_ms`, 5xx rate > 5% over 5-min window, projected infra spend > 80% (`WARN`) or > 100% (`CRITICAL`)
-- All alerts pushed via WebSocket; require user acknowledgement
+- All alerts surfaced via `st.warning` / `st.error` in the sidebar; require user acknowledgement
 
 **Sub-component D — Optimization Engine (`asyncio.create_task`, 5-min interval):**
 - Queries DynamoDB `llm_token_events` + `api_token_events` for last 30-min window (scoped to `session_id`)
-- Claude `claude-sonnet-4-6` generates recommendation: model downsizing, prompt compression, ElastiCache Redis semantic cache, EC2 right-sizing, Reserved Instance opportunity
+- `gpt-4o` generates recommendation: model downsizing, prompt compression, ElastiCache Redis semantic cache, EC2 right-sizing, Reserved Instance opportunity
 - Each recommendation: description, projected savings %, implementation steps, delta HCL change
 - Async eval (C5): suppressed from UI if avg score < 3
 - On user approval: orchestrator (C1) invokes `run_terraform(apply)` with delta HCL
@@ -580,7 +584,7 @@ terraform_apply (15-min hard timeout) → stream stdout/stderr line-by-line
 ### C5: AI Observability Layer
 *Scores all agent outputs before they reach users; tracks every AI dollar spent by operation type.*
 
-**Technology:** Claude `claude-opus-4-8` (eval judge) + `boto3` DynamoDB
+**Technology:** `ChatOpenAI(model="gpt-4o")` (eval judge) + `boto3` DynamoDB
 
 **Sub-component A — Eval Engine:**
 - Sync evals (block pipeline): NL extraction (score < 3 → re-extract), HCL (`terraform validate` fail → regenerate)
@@ -592,9 +596,8 @@ terraform_apply (15-min hard timeout) → stream stdout/stderr line-by-line
 **Sub-component B — AI Cost Tracker:**
 - Receives `(usage: {input_tokens, output_tokens, model}, operation_type, session_id)` from C4 token interceptor and C5-A eval engine
 - Cost computation:
-  - `claude-sonnet-4-6`: `(input × $3 + output × $15) / 1_000_000`
-  - `claude-opus-4-8`: `(input × $15 + output × $75) / 1_000_000`
-  - AWS Bedrock: per-model rate from hardcoded pricing table
+  - `gpt-4o`: `(input × $2.50 + output × $10.00) / 1_000_000`
+  - `text-embedding-3-small`: `tokens × $0.02 / 1_000_000`
 - Writes to DynamoDB `ai_cost_events`: `{cost_id, session_id, operation_type, model, input_tokens, output_tokens, cost_usd, prompt_hash, timestamp}`
 - Running daily total in-process; at 100% of daily AI budget: signals orchestrator to pause `monitoring_analysis` + async evals; NL extraction + HCL generation continue uninterrupted
 
@@ -603,7 +606,9 @@ terraform_apply (15-min hard timeout) → stream stdout/stderr line-by-line
 ### C6: Dashboard & API Server
 *Exposes orchestrator state via persona-adaptive UI; bridges frontend approval actions to orchestrator gates.*
 
-**Technology:** FastAPI (Python) + `fastapi-websockets` + React (Vite) + Recharts
+**Technology:** Streamlit (single process — final decision)
+
+> **Superseded:** the FastAPI + React + WebSocket design below is retained for reference only. The implemented frontend is Streamlit — see the "Frontend: Streamlit" subsection at the end of C6.
 
 **FastAPI REST endpoints:**
 
@@ -803,9 +808,12 @@ pricing.get_products(
 
 | Collection | Vector Dims | Distance | Purpose | TTL |
 |---|---|---|---|---|
-| `prompt_semantic_cache` | 1536 | Cosine | Cache LLM responses by prompt embedding; hit threshold cosine similarity ≥ 0.95, topK=1 | 24h via `expires_at` payload field filtered on query |
+| `user_requirements` | 1536 | Cosine | Uploaded PRDs/specs, chunked 512/50; topK=10, filter `session_id` | Session-scoped |
+| `reference_architectures` | 1536 | Cosine | AWS reference patterns per `app_type`; topK=3, filter `app_type` | No TTL |
+| `policies` | 1536 | Cosine | Security/compliance/cost/tagging rules (atomic, unchunked); topK=10, filter `applicable_services` | No TTL |
 | `infra_patterns` | 1536 | Cosine | Long-term store of successful infra configs; seeded into C2 recommendation context; topK=3 | No TTL — grows over time |
 | `user_preferences` | 1536 | Cosine | Persona-specific preferences from past sessions; retrieved at session start; topK=5 | 90-day sliding TTL |
+| `prompt_semantic_cache` *(stretch — tasks P2-9)* | 1536 | Cosine | Cache LLM responses by prompt embedding; hit threshold cosine similarity ≥ 0.95, topK=1 | 24h via `expires_at` payload field filtered on query |
 
 **Cache lookup flow (before every `gpt-4o` call):**
 ```python
@@ -838,8 +846,9 @@ else:
 | `api_token_events` | `session_id` | `timestamp` | `ttl` (30 days) | External API token usage |
 | `ai_cost_events` | `session_id` | `timestamp` | — | AI spend per operation type |
 | `eval_events` | `session_id` | `timestamp` | — | Eval scores and rationale |
-| `agent_long_term_memory` | `user_id` | `memory_type#timestamp` | — | Cross-session preferences, past deployments |
-| `terraform_state_locks` | `LockID` | — | — | Terraform S3 backend lock table |
+| `langgraph-checkpoints` | `thread_id` | `checkpoint_id` | — | LangGraph `DynamoDBSaver` checkpoints — session resume + cross-session memory |
+| `eval_events` | `session_id` | `timestamp` | — | Eval scores and rationale (also listed above) |
+| `terraform-state-locks` | `LockID` | — | — | Terraform S3 backend lock table |
 
 ---
 
@@ -927,7 +936,7 @@ orchestrator = create_react_agent(
     tools=all_skills + terraform_mcp_tools + aws_mcp_tools,
     checkpointer=CompositeCheckpointer(
         short_term=MemorySaver(),
-        long_term=DynamoDBSaver(table="agent_long_term_memory")
+        long_term=DynamoDBSaver(table="langgraph-checkpoints")
     )
 )
 ```
@@ -1183,7 +1192,7 @@ orchestrator = create_react_agent(
   ══════════════════════════════════════════════════════════
   Query DynamoDB llm_token_events + api_token_events (30-min window)
        │
-       ├─► query_semantic_cache(metrics_summary_prompt)
+       ├─► [OPTIONAL — stretch P2-9] query_semantic_cache(metrics_summary_prompt)
        │      Hit → return cached recommendation (skip gpt-4o call)
        │      Miss → proceed
        │
@@ -1229,8 +1238,8 @@ orchestrator = create_react_agent(
 
   CROSS SESSION (long-term):
   ┌─────────────────────────────────────────────────────┐
-  │ DynamoDBSaver  →  agent_long_term_memory table      │
-  │  user_id PK + memory_type#timestamp SK              │
+  │ DynamoDBSaver  →  langgraph-checkpoints table       │
+  │  thread_id PK + checkpoint_id SK                    │
   │  Stores: past deployment summaries, budget history  │
   │  Retrieved at session start: load_memory(user_id)   │
   └─────────────────────────────────────────────────────┘
@@ -1330,7 +1339,7 @@ RAG is the knowledge backbone for policy-compliant, preference-aware, pattern-gr
 
 ---
 
-**Collection 4: `prompt_semantic_cache`** *(existing — see Step 4)*
+**Collection 4: `prompt_semantic_cache`** *(stretch/optional — see Step 4 and tasks P2-9; descoped from v1)*
 - Cosine similarity ≥ 0.95 threshold, topK=1, 24h TTL
 - Reduces redundant `gpt-4o` calls for repeated or near-identical prompts
 
@@ -1482,8 +1491,15 @@ infra-saas/
 │   ├── persona.py              # Persona enum + display helpers
 │   ├── agents/
 │   │   ├── orchestrator.py     # create_react_agent(gpt-4o) + MemorySaver
-│   │   ├── evaluator.py        # C5 sync/async eval judge (gpt-4o judge)
 │   │   └── checkpointer.py     # DynamoDBSaver setup + session resume
+│   ├── evals/
+│   │   └── evaluator.py        # C5 sync/async eval judge (gpt-4o judge)
+│   ├── observability/
+│   │   ├── tracing.py          # LangSmith setup + @traceable helpers
+│   │   └── cost.py             # track_ai_cost + llm/api token event writers
+│   ├── tasks/
+│   │   ├── cloudwatch_poller.py    # 30s CloudWatch poll loop (asyncio)
+│   │   └── optimization_engine.py  # 5-min optimization loop (asyncio)
 │   ├── skills/
 │   │   ├── requirements.py     # ingest_requirements_doc, extract_app_requirements
 │   │   ├── design.py           # design_application, derive_infra_options
@@ -1492,11 +1508,15 @@ infra-saas/
 │   │   ├── deployment.py       # docker build/push/deploy, health_check
 │   │   ├── monitoring.py       # cloudwatch_poll, detect_anomaly, token_tracker
 │   │   └── optimization.py     # generate_optimization, apply_recommendation
-│   ├── rag/
+│   ├── context/
 │   │   ├── client.py           # QdrantClient singleton + collection init
 │   │   ├── embeddings.py       # OpenAIEmbeddings(text-embedding-3-small)
-│   │   ├── retriever.py        # retrieve(collection, query, topK, filter)
-│   │   └── ingest.py           # offline ingestion pipeline (CLI script)
+│   │   ├── indexers/
+│   │   │   └── ingest.py       # ingestion pipelines (doc upload + offline seeding)
+│   │   ├── retrievers/
+│   │   │   └── retriever.py    # retrieve(collection, query, topK, filter)
+│   │   └── memory/
+│   │       └── semantic.py     # post-approval upserts (user_preferences, infra_patterns)
 │   ├── mcp/
 │   │   ├── terraform.py        # hashicorp/terraform-mcp-server subprocess wrapper
 │   │   └── aws.py              # awslabs/aws-mcp-server subprocess wrapper
@@ -1680,7 +1700,7 @@ def build_orchestrator(checkpointer=None):
 from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
 from app.db.schemas import AppRequirements
-from app.rag.retriever import retrieve
+from app.context.retrievers.retriever import retrieve
 from langsmith import traceable
 
 judge = ChatOpenAI(model="gpt-4o", temperature=0)
@@ -1745,7 +1765,7 @@ Return JSON: {{"docker_compose": "...", "env_example": "...", "sandbox_readme": 
 from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
 from app.db.schemas import InfraConfig, AppDesign
-from app.rag.retriever import retrieve
+from app.context.retrievers.retriever import retrieve
 from langsmith import traceable
 
 @tool
@@ -1925,7 +1945,7 @@ def health_check_ec2(instance_id: str) -> str:
 
 ---
 
-### 6.8 C5 LLM Evaluation (`app/agents/evaluator.py`)
+### 6.8 C5 LLM Evaluation (`app/evals/evaluator.py`)
 
 ```python
 from langchain_openai import ChatOpenAI
@@ -1972,6 +1992,7 @@ langchain = "^0.3"
 langchain-openai = "^0.2"
 langchain-community = "^0.3"
 langgraph = "^0.2"
+langgraph-checkpoint-dynamodb = "*"   # DynamoDBSaver — community package, verify exact name
 langsmith = "^0.1"
 openai = "^1.0"
 
@@ -2030,6 +2051,8 @@ TF_LOCK_TABLE=terraform-state-locks
 DYNAMO_CHECKPOINT_TABLE=langgraph-checkpoints
 DYNAMO_TOKEN_EVENTS_TABLE=llm_token_events
 DYNAMO_AI_COST_TABLE=ai_cost_events
+DYNAMO_EVAL_TABLE=eval_events
+DYNAMO_API_TOKEN_TABLE=api_token_events
 
 # App config
 DAILY_AI_BUDGET_USD=10.00

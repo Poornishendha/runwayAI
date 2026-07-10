@@ -1,0 +1,132 @@
+import uuid
+import streamlit as st
+from dotenv import load_dotenv
+
+load_dotenv()
+
+from app.state import Phase
+from app.persona import Persona, PERSONA_LABELS, PERSONA_DESCRIPTIONS, persona_from_str
+from app.agents.orchestrator import build_orchestrator
+from app.agents.checkpointer import get_checkpointer, get_thread_config
+from app.ui.phase_views import (
+    render_requirements_phase,
+    render_design_phase,
+    render_sandbox_phase,
+    render_infra_select_phase,
+    render_deployment_phase,
+    render_monitoring_phase,
+)
+
+st.set_page_config(
+    page_title="RunwayAI",
+    page_icon="🛫",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+# ── Session init ──────────────────────────────────────────────────────────────
+
+if "session_id" not in st.session_state:
+    st.session_state.session_id = str(uuid.uuid4())
+
+if "graph" not in st.session_state:
+    cp = get_checkpointer()
+    st.session_state.graph = build_orchestrator(checkpointer=cp)
+
+if "persona" not in st.session_state:
+    st.session_state.persona = None
+
+graph = st.session_state.graph
+session_id = st.session_state.session_id
+config = get_thread_config(session_id)
+
+# ── Persona selector (first load) ─────────────────────────────────────────────
+
+if not st.session_state.persona:
+    st.title("🛫 RunwayAI")
+    st.subheader("From idea to live AWS application — who are you?")
+    cols = st.columns(3)
+    for col, persona in zip(cols, Persona):
+        with col:
+            with st.container(border=True):
+                st.markdown(f"### {PERSONA_LABELS[persona]}")
+                st.caption(PERSONA_DESCRIPTIONS[persona])
+                if st.button("Select", key=f"persona_{persona.value}", use_container_width=True):
+                    st.session_state.persona = persona.value
+                    st.rerun()
+    st.stop()
+
+persona = st.session_state.persona
+
+# ── Sidebar ───────────────────────────────────────────────────────────────────
+
+with st.sidebar:
+    st.title("🛫 RunwayAI")
+    st.caption(f"Session: `{session_id[:8]}…`")
+    st.caption(f"Persona: **{PERSONA_LABELS[persona_from_str(persona)]}**")
+    st.divider()
+
+    st.subheader("Trust Mode")
+    trust_mode = st.toggle("Enable Trust Mode", value=False)
+    trust_threshold = st.number_input(
+        "Auto-approve below ($)", value=10.0, min_value=0.0, step=1.0,
+        disabled=not trust_mode,
+    )
+    st.caption("Actions below this cost threshold apply automatically.")
+    st.divider()
+
+    if st.button("Start Over", type="secondary"):
+        for key in list(st.session_state.keys()):
+            del st.session_state[key]
+        st.rerun()
+
+# ── Get current agent state ───────────────────────────────────────────────────
+
+try:
+    snapshot = graph.get_state(config)
+    state = snapshot.values if snapshot else {}
+except Exception:
+    state = {}
+
+# Ensure trust mode is reflected in state
+state["trust_mode"] = trust_mode
+state["trust_threshold_usd"] = trust_threshold
+state["persona"] = persona
+
+# ── Phase router ──────────────────────────────────────────────────────────────
+
+PHASE_LABELS = {
+    Phase.REQUIREMENTS: "1 · Requirements",
+    Phase.DESIGN:       "2 · Design",
+    Phase.SANDBOX:      "3 · Sandbox",
+    Phase.INFRA_SELECT: "4 · Infra Select",
+    Phase.DEPLOYMENT:   "5 · Deploy",
+    Phase.MONITORING:   "6 · Monitoring",
+}
+
+current_phase = state.get("phase", Phase.REQUIREMENTS)
+
+# Progress indicator
+phases = list(PHASE_LABELS.keys())
+current_idx = phases.index(current_phase) if current_phase in phases else 0
+st.progress((current_idx) / max(len(phases) - 1, 1), text=PHASE_LABELS.get(current_phase, ""))
+
+st.divider()
+
+# Auto-refresh during monitoring
+if current_phase == Phase.MONITORING:
+    from streamlit_autorefresh import st_autorefresh
+    st_autorefresh(interval=30_000, key="monitoring_refresh")
+
+# Route to the correct phase view
+PHASE_RENDERERS = {
+    Phase.REQUIREMENTS: render_requirements_phase,
+    Phase.DESIGN:       render_design_phase,
+    Phase.SANDBOX:      render_sandbox_phase,
+    Phase.INFRA_SELECT: render_infra_select_phase,
+    Phase.DEPLOYMENT:   render_deployment_phase,
+    Phase.MONITORING:   render_monitoring_phase,
+}
+
+renderer = PHASE_RENDERERS.get(current_phase, render_requirements_phase)
+renderer(state, graph, config)

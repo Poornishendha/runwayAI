@@ -46,7 +46,7 @@ scripts/
 ### Tasks
 
 - [ ] **P1-1** Poetry project init
-  - `pyproject.toml` with all deps (langchain, langgraph, langchain-openai, streamlit, qdrant-client, boto3, pypdf, pydantic, langsmith, streamlit-autorefresh, httpx, python-dotenv)
+  - `pyproject.toml` with all deps (langchain, langgraph, langchain-openai, langchain-community, streamlit, qdrant-client, boto3, pypdf, pydantic, langsmith, streamlit-autorefresh, httpx, python-dotenv, langgraph-checkpoint-dynamodb — verify package name; `DynamoDBSaver` is not in core langgraph)
   - `.env.example` with all required env vars (empty values)
 
 - [ ] **P1-2** Shared data models (`app/db/schemas.py`) — freeze before others start
@@ -61,8 +61,9 @@ scripts/
   - `Persona` enum: `SA / PM / VIBECODER`
 
 - [ ] **P1-4** DynamoDB setup (`app/db/dynamo.py`, `scripts/setup_dynamo_tables.py`)
-  - Tables: `langgraph-checkpoints`, `llm_token_events`, `ai_cost_events`, `eval_events`, `api_token_events`
+  - Tables: `langgraph-checkpoints`, `llm_token_events`, `ai_cost_events`, `eval_events`, `api_token_events`, `terraform-state-locks`
   - `setup_dynamo_tables.py` creates all tables if not present; idempotent
+  - Also bootstraps the Terraform state S3 bucket (`TF_STATE_BUCKET`, SSE-S3, public access blocked) — no other task creates it
 
 - [ ] **P1-5** AWS credential rules (enforced in code, not just docs)
   - Platform AWS access: IAM instance profile on EC2 host — `boto3` picks up automatically; no key in env
@@ -99,6 +100,17 @@ scripts/
   - `graph.invoke(Command(resume=True), config)` on button click
   - Document the pattern clearly so Persons 2–4 can wire their own gates
 
+- [ ] **P1-11** Sandbox + design doc export (gap: code shown in `st.code` is not runnable by the user)
+  - `st.download_button` — zip of `app_code` files + `docker-compose.yml` + `.env.example` + `README.sandbox.md` so the user can actually run `docker compose up` locally
+  - `st.download_button` — `AppDesign` rendered as a markdown design doc (the "design discussion doc" deliverable from the project overview)
+
+- [ ] **P1-12** Trust Mode gate logic (P1-9 only builds the toggle UI)
+  - Before each approval gate: if Trust Mode ON and estimated cost impact < threshold → auto `Command(resume=True)` + `st.toast` notification; otherwise render the normal gate
+  - Defaults OFF on every new session; revocable at any time
+
+- [ ] **P1-13** User identity (gap: `user_preferences` filters on `user_id` but nothing establishes it)
+  - Stable `user_id`: sidebar `st.text_input("User ID")` persisted in `st.session_state`, fallback to generated UUID; no auth system in scope
+
 ### Credentials needed
 | Secret | How |
 |---|---|
@@ -111,7 +123,7 @@ scripts/
 - Stable `schemas.py` → all persons import from here, never redefine models
 - Stable `state.py` → all persons use `Phase.*` and `AgentState` fields
 - `ALL_SKILLS` list in `orchestrator.py` → each person appends their `@tool` functions
-- `retrieve()` in `app/rag/retriever.py` (built by Person 2) → all persons call this, never instantiate QdrantClient directly
+- `retrieve()` in `app/context/retrievers/retriever.py` (built by Person 2) → all persons call this, never instantiate QdrantClient directly
 
 ---
 
@@ -122,11 +134,15 @@ scripts/
 ### Files owned
 ```
 app/
-├── rag/
-│   ├── client.py         QdrantClient singleton + collection init
-│   ├── embeddings.py     OpenAIEmbeddings(text-embedding-3-small) singleton
-│   ├── retriever.py      retrieve(collection, query, topK, filter) → list[dict]
-│   └── ingest.py         offline ingestion pipeline helpers
+├── context/
+│   ├── client.py             QdrantClient singleton + collection init
+│   ├── embeddings.py         OpenAIEmbeddings(text-embedding-3-small) singleton
+│   ├── indexers/
+│   │   └── ingest.py         ingestion pipelines (doc upload + offline seeding)
+│   ├── retrievers/
+│   │   └── retriever.py      retrieve(collection, query, topK, filter) → list[dict]
+│   └── memory/
+│       └── semantic.py       post-approval upserts (user_preferences, infra_patterns)
 └── skills/
     ├── requirements.py   ingest_requirements_doc, extract_app_requirements
     └── design.py         design_application, derive_infra_options
@@ -137,7 +153,7 @@ scripts/
 
 ### Tasks
 
-- [ ] **P2-1** Qdrant client + collections (`app/rag/client.py`)
+- [ ] **P2-1** Qdrant client + collections (`app/context/client.py`)
   - `QdrantClient` singleton (URL + API key from env)
   - Create all 5 collections on init if absent (1536 dims, cosine distance):
     - `user_requirements` — uploaded PRDs + requirement docs (filter: `session_id`)
@@ -146,7 +162,7 @@ scripts/
     - `user_preferences` — past user decisions (filter: `user_id`)
     - `infra_patterns` — previously deployed + approved configs (filter: `app_type`)
 
-- [ ] **P2-2** Embeddings + retriever (`app/rag/embeddings.py`, `app/rag/retriever.py`)
+- [ ] **P2-2** Embeddings + retriever (`app/context/embeddings.py`, `app/context/retrievers/retriever.py`)
   - `get_embeddings()` → `OpenAIEmbeddings(model="text-embedding-3-small")` singleton
   - `retrieve(collection, query, topK, filter_dict)` → list of chunk payload dicts
 
@@ -206,6 +222,10 @@ scripts/
   - Reference architectures: one doc per `app_type` (7 types); run once at deploy
   - Policies: security (IMDSv2, encryption), compliance (SOC2, tagging), cost rules
 
+- [ ] **P2-9 (stretch — optional)** Semantic prompt cache
+  - `prompt_semantic_cache` collection (topK=1, cosine ≥ 0.95, 24h TTL via `expires_at` payload) + `query_semantic_cache` / `store_semantic_cache` skills
+  - Referenced by detailed-specs Loop 5; descoped from v1 — skip unless ahead of schedule
+
 ### Credentials needed
 | Secret | How |
 |---|---|
@@ -260,7 +280,7 @@ app/
 - [ ] **P3-2** AWS MCP wrapper (`app/mcp/aws.py`)
   ```python
   # Wraps awslabs/aws-mcp-server via subprocess (JSON-RPC)
-  # npm install -g @aws/aws-mcp-server  (once on host)
+  # pip install awslabs-mcp-server   # Python-based (AWS Labs MCP monorepo) — NOT an npm package; verify exact package name (see detailed-specs MCP-2)  (once on host)
   def cloudwatch_get_metrics(namespace, metric_name, dimensions, period) → dict
   def ec2_describe_instance_status(instance_ids) → dict
   def rds_describe_db_instances(db_ids) → dict
@@ -369,7 +389,7 @@ app/
 ### MCP servers (install once on host)
 ```bash
 npm install -g @hashicorp/terraform-mcp-server
-npm install -g @aws/aws-mcp-server
+pip install awslabs-mcp-server   # Python-based (AWS Labs MCP monorepo) — NOT an npm package; verify exact package name (see detailed-specs MCP-2)
 
 # Terraform CLI
 wget https://releases.hashicorp.com/terraform/1.9.0/terraform_1.9.0_linux_amd64.zip
@@ -397,22 +417,28 @@ unzip terraform_1.9.0_linux_amd64.zip && mv terraform /usr/local/bin/
 ### Files owned
 ```
 app/
-├── agents/
-│   └── evaluator.py      run_eval() — gpt-4o judge, sync + async modes
+├── evals/
+│   └── evaluator.py             run_eval() — gpt-4o judge, sync + async modes
+├── observability/
+│   ├── tracing.py               LangSmith setup + @traceable helpers
+│   └── cost.py                  track_ai_cost + llm/api token event writers
+├── tasks/
+│   ├── cloudwatch_poller.py     30s CloudWatch poll loop (asyncio)
+│   └── optimization_engine.py   5-min optimization loop (asyncio)
 └── skills/
-    ├── monitoring.py     cloudwatch_poll, detect_anomaly, track_ai_cost
-    └── optimization.py   generate_optimization, apply_recommendation
+    ├── monitoring.py            detect_anomaly @tool
+    └── optimization.py          generate_optimization, apply_recommendation @tools
 ```
 
 ### Tasks
 
-- [ ] **P4-1** LangSmith observability setup
+- [ ] **P4-1** LangSmith observability setup (`app/observability/tracing.py`)
   - Env: `LANGCHAIN_TRACING_V2=true`, `LANGCHAIN_PROJECT=infra-saas`, `LANGCHAIN_API_KEY`
   - Zero-code auto-traces (no changes needed): every `ChatOpenAI` call, every `@tool` invocation, every LangGraph node transition
   - Manual `@traceable` wrappers to add: `detect_anomaly`, `generate_optimization`, `run_eval`, `track_ai_cost`
   - Coordinate with Persons 2 + 3 to add `@traceable` to their key skills
 
-- [ ] **P4-2** Eval judge (`app/agents/evaluator.py`)
+- [ ] **P4-2** Eval judge (`app/evals/evaluator.py`)
   ```python
   judge = ChatOpenAI(model="gpt-4o", temperature=0)
 
@@ -438,7 +464,7 @@ app/
   | After `generate_hcl` (P3) | Sync (`terraform validate`) | binary | Regenerate HCL, max 2 retries |
   | After `generate_optimization` (P4) | Async | score < 3 | Suppress from UI |
 
-- [ ] **P4-4** CloudWatch poller (`app/skills/monitoring.py` — `cloudwatch_poll`)
+- [ ] **P4-4** CloudWatch poller (`app/tasks/cloudwatch_poller.py` — `cloudwatch_poll`)
   ```
   asyncio.create_task — every 30s
   awslabs/aws-mcp-server cloudwatch_get_metric_statistics:
@@ -463,10 +489,10 @@ app/
       infra spend > 100%               → st.error + require acknowledgement
   ```
 
-- [ ] **P4-6** AI token + cost tracker (`app/skills/monitoring.py` — `track_ai_cost`)
+- [ ] **P4-6** AI token + cost tracker (`app/observability/cost.py` — `track_ai_cost`)
   ```
   @traceable track_ai_cost(usage_metadata, operation_type, session_id)
-    cost = (input_tokens × $0.003 + output_tokens × $0.015) / 1000
+    cost = (input_tokens × $2.50 + output_tokens × $10.00) / 1_000_000   # gpt-4o pricing (was mistakenly Claude pricing)
     write to DynamoDB ai_cost_events:
       {cost_id, session_id, operation_type, model,
        input_tokens, output_tokens, cost_usd, timestamp}
@@ -475,7 +501,7 @@ app/
   ```
   - Call `track_ai_cost` after every `ChatOpenAI` call across all skills — coordinate with Persons 2 + 3
 
-- [ ] **P4-7** Optimization engine (`app/skills/optimization.py` — `generate_optimization`)
+- [ ] **P4-7** Optimization engine (`app/tasks/optimization_engine.py` loop → `app/skills/optimization.py` — `generate_optimization`)
   ```
   asyncio.create_task — every 5 min
   query DynamoDB llm_token_events + api_token_events (30-min window, session_id)
@@ -496,6 +522,15 @@ app/
     terraform_plan → [GATE: user approves] → terraform_apply
     upsert updated InfraConfig to qdrant infra_patterns
   ```
+
+- [ ] **P4-9** Token event writers (gap: P4-7 queries `llm_token_events` + `api_token_events` but nothing writes them)
+  - `llm_token_events` — write per-request LLM token usage (30-day TTL) alongside `track_ai_cost`
+  - `api_token_events` — `httpx` client middleware intercepting external API calls; `{event_id, session_id, service, endpoint, tokens_sent, tokens_received, cost_usd, timestamp}` (30-day TTL); coordinate with Person 3's instrumentation spec for the generated app
+
+- [ ] **P4-10** Reliability & fault tolerance (NFR-2 — previously unassigned)
+  - CloudWatch poll: exponential backoff (base 2s, max 3 retries) → staleness badge "Last updated Xs ago"; no successful poll > 120s → "Monitoring Interrupted" alert
+  - DynamoDB event writes: on failure buffer in `collections.deque(maxlen=500)` up to 60s + background retry flush; persistent failure → CloudWatch Logs DLQ `/infra-saas/token-events-dlq` — never silently drop token data
+  - OpenAI API error/timeout: explicit error card with retry button — never silent empty recommendations
 
 ### Credentials needed
 | Secret | How |
@@ -521,6 +556,23 @@ app/
 
 ---
 
+## Submission Deliverables & Tests (required by project_details.md — previously unowned)
+
+- [ ] **D-1** `README.md` — setup instructions, architecture overview, tools & APIs used, how to run locally *(Person 1)*
+- [ ] **D-2** Architecture diagram — export the §5.1 system diagram from detailed-specs (digital or hand-drawn), embed in README *(Person 2)*
+- [ ] **D-3** Tests (`tests/` per detailed-specs §6.1)
+  - `tests/unit/test_extract_requirements.py` *(Person 2)*
+  - `tests/unit/test_derive_infra.py` *(Person 2)*
+  - `tests/unit/test_generate_hcl.py` *(Person 3)*
+  - `tests/integration/test_requirements_loop.py` — Loop 1 end-to-end with real gpt-4o *(Person 2)*
+  - `tests/integration/test_sandbox_loop.py` — Loop 3 docker-compose generation *(Person 3)*
+  - Unit coverage for `run_eval` response parsing, cost math, anomaly thresholds *(Person 4)*
+- [ ] **D-4** Demo video — 5–10 min screen recording of the full flow (NL input → design → sandbox → deploy → recommendation; target < 12 min per success metrics); YouTube unlisted or Drive *(all)*
+- [ ] **D-5** Reflection note — what worked, what didn't, key design decisions, what you'd improve *(all)*
+- [ ] **D-6** End-to-end dry run + teardown — full demo rehearsal against a real AWS account, then `terraform destroy` verified clean (no orphaned resources / surprise bills) *(Person 3 leads)*
+
+---
+
 ## Shared Contracts
 
 **AgentState field ownership:**
@@ -541,7 +593,7 @@ app/
 **Rules everyone must follow:**
 - Import all Pydantic models from `app/db/schemas.py` — never redefine locally
 - Register skills into `ALL_SKILLS` in `app/agents/orchestrator.py`
-- Use `retrieve()` from `app/rag/retriever.py` — never instantiate `QdrantClient` directly
+- Use `retrieve()` from `app/context/retrievers/retriever.py` — never instantiate `QdrantClient` directly
 - Never hardcode AWS credentials — IAM instance profile for platform; session env vars for user target
 - All generated HCL must reference Secrets Manager ARNs, never plaintext values
 - Call `track_ai_cost(response.usage_metadata, operation_type, session_id)` after every `ChatOpenAI` call
@@ -589,7 +641,7 @@ PERSONA=vibecoder
 ```bash
 # Person 3
 npm install -g @hashicorp/terraform-mcp-server
-npm install -g @aws/aws-mcp-server
+pip install awslabs-mcp-server   # Python-based (AWS Labs MCP monorepo) — NOT an npm package; verify exact package name (see detailed-specs MCP-2)
 
 # Terraform CLI
 wget https://releases.hashicorp.com/terraform/1.9.0/terraform_1.9.0_linux_amd64.zip
