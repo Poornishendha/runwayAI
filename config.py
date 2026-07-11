@@ -1,13 +1,7 @@
-import yaml
-from pathlib import Path
+"""DEPRECATED — superseded by app/config.py.
 
-def load_config(config_file=Path(__file__).parent / "config.yaml"):
-    """
-    Load configuration from a YAML file.
-    
-    args:
-        config_file (Path): Path to the YAML configuration file. Defaults to 'config.yaml' in the same directory as this script.
-    """
-    return yaml.safe_load(config_file.read_text())
-
-config = load_config()
+This root-level file predates the modular restructure and is no longer
+imported anywhere in the codebase. Use `from app.config import config`
+instead. Safe to delete once you've confirmed nothing external depends on it.
+"""
+from app.config import config  # noqa: F401 — re-exported for backward compatibility

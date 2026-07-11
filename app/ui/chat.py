@@ -1,5 +1,6 @@
 import streamlit as st
-from langgraph.types import Command
+
+from app.agent.orchestrator_runtime import send_message, resume
 
 
 def render_chat_history(messages: list):
@@ -21,10 +22,7 @@ def chat_input_box(graph, config: dict, placeholder: str = "Describe your projec
             st.markdown(prompt)
         with st.chat_message("assistant"):
             with st.spinner("Thinking..."):
-                result = graph.invoke(
-                    {"messages": [{"role": "user", "content": prompt}]},
-                    config,
-                )
+                result = send_message(graph, config, prompt)
         st.rerun()
         return result
     return None
@@ -44,5 +42,5 @@ def file_uploader_box(graph, config: dict):
 
 def approval_button(label: str, graph, config: dict, resume_value=True, key: str = "approve"):
     if st.button(label, key=key, type="primary"):
-        graph.invoke(Command(resume=resume_value), config)
+        resume(graph, config, resume_value)
         st.rerun()

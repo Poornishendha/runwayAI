@@ -1,14 +1,17 @@
-from langchain_openai import ChatOpenAI
+"""Builds the LangGraph orchestrator agent and binds its tools.
+
+Companion files:
+    checkpointer.py         DynamoDB → SQLite → in-memory persistence
+    orchestrator_runtime.py invoke/resume helpers used by app/ui/*
+"""
 from langgraph.prebuilt import create_react_agent
 from langgraph.checkpoint.memory import MemorySaver
 
-# Each person appends their @tool functions to this list before build_orchestrator() is called.
-# Person 2: requirements + design skills
-# Person 3: sandbox + provisioning + deployment skills
-# Person 4: monitoring + optimization skills
-ALL_SKILLS: list = []
+from app.llm.factory import get_llm
+from app.skills.registry import get_all_skills
+from app.observability.logger import get_logger
 
-_llm = ChatOpenAI(model="gpt-4o", temperature=0)
+logger = get_logger(__name__)
 
 SYSTEM_PROMPT = """You are RunwayAI, an agentic infrastructure platform.
 You help users go from a project idea to a live, monitored AWS application.
@@ -33,9 +36,11 @@ Rules:
 def build_orchestrator(checkpointer=None):
     """Return a compiled LangGraph agent. Uses MemorySaver if no checkpointer given."""
     cp = checkpointer or MemorySaver()
+    tools = get_all_skills()
+    logger.info(f"Building orchestrator with {len(tools)} skill(s) bound")
     return create_react_agent(
-        model=_llm,
-        tools=ALL_SKILLS,
+        model=get_llm(),
+        tools=tools,
         checkpointer=cp,
         prompt=SYSTEM_PROMPT,
     )

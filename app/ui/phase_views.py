@@ -1,6 +1,6 @@
 import streamlit as st
-from langgraph.types import Command
 from app.persona import Persona
+from app.agent.orchestrator_runtime import send_message, resume
 from app.ui.chat import render_chat_history, chat_input_box, file_uploader_box, approval_button
 
 
@@ -13,10 +13,9 @@ def render_requirements_phase(state: dict, graph, config: dict):
     # Doc upload — Person 2 wires ingest_requirements_doc
     file_bytes, filename = file_uploader_box(graph, config)
     if file_bytes:
-        graph.invoke(
-            {"messages": [{"role": "user", "content": f"[uploaded: {filename}]"}],
-             "_upload": {"bytes": file_bytes, "name": filename}},
-            config,
+        send_message(
+            graph, config, f"[uploaded: {filename}]",
+            extra={"_upload": {"bytes": file_bytes, "name": filename}},
         )
         st.success(f"Indexed: {filename}")
 
@@ -77,7 +76,7 @@ def render_design_phase(state: dict, graph, config: dict):
         approval_button("Approve Design", graph, config, resume_value=True, key="approve_design")
     with col2:
         if st.button("Request Changes", key="revise_design"):
-            graph.invoke(Command(resume="revise"), config)
+            resume(graph, config, "revise")
             st.rerun()
 
 
@@ -143,7 +142,7 @@ def render_infra_select_phase(state: dict, graph, config: dict):
                 st.caption(cfg.trade_off_summary)
 
             if st.button("Select", key=f"select_{cfg.label}"):
-                graph.invoke(Command(resume=cfg.label), config)
+                resume(graph, config, cfg.label)
                 st.rerun()
 
 

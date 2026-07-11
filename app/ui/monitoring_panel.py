@@ -1,6 +1,6 @@
 import streamlit as st
-from langgraph.types import Command
 from app.persona import Persona
+from app.agent.orchestrator_runtime import resume
 
 
 def render_monitoring_panel(state: dict, graph, config: dict):
@@ -81,5 +81,5 @@ def render_monitoring_panel(state: dict, graph, config: dict):
                     st.write(rec.description)
 
                 if st.button("Apply", key=f"apply_{rec.id}"):
-                    graph.invoke(Command(resume=rec.id), config)
+                    resume(graph, config, rec.id)
                     st.rerun()

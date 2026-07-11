@@ -1,13 +1,14 @@
 import uuid
+from pathlib import Path
 import streamlit as st
 from dotenv import load_dotenv
 
-load_dotenv()
+load_dotenv(Path(__file__).parent.parent / ".env")
 
 from app.state import Phase
 from app.persona import Persona, PERSONA_LABELS, PERSONA_DESCRIPTIONS, persona_from_str
-from app.agents.orchestrator import build_orchestrator
-from app.agents.checkpointer import get_checkpointer, get_thread_config
+from app.agent.factory import build_orchestrator
+from app.agent.checkpointer import get_checkpointer, get_thread_config
 from app.ui.phase_views import (
     render_requirements_phase,
     render_design_phase,
@@ -28,6 +29,19 @@ st.set_page_config(
 
 if "session_id" not in st.session_state:
     st.session_state.session_id = str(uuid.uuid4())
+
+# Create any missing Qdrant collections once per browser session (not on
+# every Streamlit rerun, which would otherwise hit Qdrant on every click).
+# Safe to skip if Qdrant isn't reachable yet — RAG-dependent skills just
+# won't have anything to retrieve until this succeeds.
+if "collections_ready" not in st.session_state:
+    from app.context.client import ensure_collections
+    try:
+        ensure_collections()
+        st.session_state.collections_ready = True
+    except Exception as e:
+        st.session_state.collections_ready = False
+        st.warning(f"Could not verify Qdrant collections (check QDRANT_URL/QDRANT_API_KEY in .env): {e}")
 
 if "graph" not in st.session_state:
     cp = get_checkpointer()

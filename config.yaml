@@ -3,20 +3,12 @@ embedder:
   model: text-embedding-3-small
 
 rag:
-  provider: qdrant # qdrant | chroma_db
-
-qdrant:
-  retrieval_mode: hybrid # dense | sparse | hybrid
-  collection_name: codebase
-  batch_size: 50
-
-chroma_db:
-  persist_directory: .chromadb/
-  collection_name: codebase
-
-elasticsearch:
-  url: http://localhost:9200
-  index_name: codebase
+  # Which vector-store backend app/context/*/factory.py should use.
+  # Only "qdrant" is implemented — see app/context/client.py for the
+  # actual 5 collection definitions (this used to duplicate a single
+  # collection_name here, which didn't match RunwayAI's multi-collection
+  # design, so that's been removed in favor of one source of truth in code).
+  provider: qdrant
 
 llm:
   provider: OPENAI
