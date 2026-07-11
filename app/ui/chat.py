@@ -4,9 +4,29 @@ from app.agent.orchestrator_runtime import send_message, resume
 
 
 def render_chat_history(messages: list):
+    """Render every message in the conversation as a Streamlit chat bubble.
+
+    `messages` can contain two different shapes:
+      - plain dicts, e.g. {"role": "user", "content": "..."} — what we pass
+        INTO graph.invoke()
+      - LangChain message objects (HumanMessage, AIMessage, SystemMessage) —
+        what LangGraph's `add_messages` reducer actually stores in state,
+        and what comes back OUT of graph.get_state()/graph.invoke()
+
+    LangChain message objects are Pydantic models, not dicts, so calling
+    .get("role") on one raises AttributeError (that's the bug this fixes).
+    We branch on type instead of assuming one shape everywhere.
+    """
     for msg in messages:
-        role = msg.get("role") or getattr(msg, "type", "assistant")
-        content = msg.get("content") or getattr(msg, "content", "")
+        if isinstance(msg, dict):
+            role = msg.get("role", "assistant")
+            content = msg.get("content", "")
+        else:
+            # LangChain message objects expose the role via `.type`:
+            # "human" for user messages, "ai" for assistant replies.
+            role = getattr(msg, "type", "assistant")
+            content = getattr(msg, "content", "")
+
         if role in ("human", "user"):
             with st.chat_message("user"):
                 st.markdown(content)

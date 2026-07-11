@@ -25,6 +25,10 @@ class AgentState(TypedDict):
     # conversation history (LangGraph managed)
     messages:            Annotated[list, add_messages]
 
+    # short-term memory (app/context/memory/short_term.py compact_history)
+    conversation_summary: Optional[str]   # running summary of "older" messages
+    summarized_up_to:     int             # how many messages are already folded into the summary above
+
     # phase outputs — set by each person's skills
     app_requirements:    Optional[AppRequirements]
     app_design:          Optional[AppDesign]

@@ -9,6 +9,7 @@ from langgraph.checkpoint.memory import MemorySaver
 
 from app.llm.factory import get_llm
 from app.skills.registry import get_all_skills
+from app.context.memory.short_term import compact_history
 from app.observability.logger import get_logger
 
 logger = get_logger(__name__)
@@ -43,4 +44,9 @@ def build_orchestrator(checkpointer=None):
         tools=tools,
         checkpointer=cp,
         prompt=SYSTEM_PROMPT,
+        # Short-term memory: compacts what the LLM sees once the
+        # conversation grows past config.yaml's memory.summarize_threshold,
+        # without touching the persisted messages state (see
+        # app/context/memory/short_term.py for why that distinction matters).
+        pre_model_hook=compact_history,
     )

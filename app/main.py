@@ -80,6 +80,20 @@ with st.sidebar:
     st.caption(f"Persona: **{PERSONA_LABELS[persona_from_str(persona)]}**")
     st.divider()
 
+    # Manually-entered user_id, used to scope long-term memory (semantic /
+    # episodic / procedural) across sessions once that's built — there's no
+    # auth system yet, so this is a deliberate stand-in rather than
+    # inferring identity from anything automatic.
+    st.subheader("User")
+    user_id = st.text_input(
+        "User ID",
+        value=st.session_state.get("user_id", ""),
+        placeholder="e.g. your name or email",
+        help="Used to recall your preferences and past sessions once long-term memory is built. Leave blank to skip.",
+    )
+    st.session_state.user_id = user_id
+    st.divider()
+
     st.subheader("Trust Mode")
     trust_mode = st.toggle("Enable Trust Mode", value=False)
     trust_threshold = st.number_input(
@@ -98,14 +112,29 @@ with st.sidebar:
 
 try:
     snapshot = graph.get_state(config)
-    state = snapshot.values if snapshot else {}
-except Exception:
-    state = {}
+    state = dict(snapshot.values) if snapshot else {}
 
-# Ensure trust mode is reflected in state
+    # Check whether the graph is currently paused at an interrupt() call
+    # (e.g. extract_app_requirements waiting for confirmation). LangGraph
+    # exposes pending interrupts on snapshot.tasks[i].interrupts — each
+    # entry's .value is exactly what was passed to interrupt(...) in the
+    # tool. We stash it under "_pending_interrupt" so phase renderers can
+    # show the right confirmation UI instead of the normal chat box.
+    pending_interrupt = None
+    if snapshot:
+        for task in snapshot.tasks:
+            if task.interrupts:
+                pending_interrupt = task.interrupts[0].value
+                break
+    state["_pending_interrupt"] = pending_interrupt
+except Exception:
+    state = {"_pending_interrupt": None}
+
+# Ensure trust mode + user identity are reflected in state
 state["trust_mode"] = trust_mode
 state["trust_threshold_usd"] = trust_threshold
 state["persona"] = persona
+state["user_id"] = user_id
 
 # ── Phase router ──────────────────────────────────────────────────────────────
 

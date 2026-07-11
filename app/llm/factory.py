@@ -61,3 +61,36 @@ def get_eval_llm() -> ChatOpenAI:
         return ChatOpenAI(model=model, temperature=temperature)
 
     raise ValueError(f"Unsupported eval LLM provider: {provider}")
+
+
+def get_reasoning_llm() -> ChatOpenAI:
+    """Return the reasoning-tier LLM for tasks that benefit from deeper
+    deliberation than the main conversational loop — currently used by
+    app/skills/design.py's design_application.
+
+    Falls back to get_llm() (the main model) if config.yaml's
+    `reasoning_llm.model` is left blank, so nothing breaks before a
+    reasoning model has been chosen.
+    """
+    cfg = config.get("reasoning_llm", {})
+    model = (cfg.get("model") or "").strip()
+    if not model:
+        logger.info("reasoning_llm.model not set in config.yaml — falling back to the main llm")
+        return get_llm()
+
+    provider = cfg.get("provider", "OPENAI")
+    reasoning_effort = cfg.get("reasoning_effort")
+    logger.info(f"Using reasoning LLM provider: {provider}, model: {model}, reasoning_effort: {reasoning_effort}")
+
+    if provider.upper() == "OPENAI":
+        kwargs = {"model": model}
+        # NOTE: exact parameter name/support for reasoning effort varies by
+        # langchain-openai version and model family — verify against your
+        # installed version before relying on this. Passed via
+        # model_kwargs so it's forwarded straight to the API without
+        # langchain needing to know about it explicitly.
+        if reasoning_effort:
+            kwargs["model_kwargs"] = {"reasoning_effort": reasoning_effort}
+        return ChatOpenAI(**kwargs)
+
+    raise ValueError(f"Unsupported LLM provider: {provider}")
