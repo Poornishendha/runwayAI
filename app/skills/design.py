@@ -20,7 +20,7 @@ from langchain_core.messages import ToolMessage
 from langgraph.prebuilt import InjectedState
 from langgraph.types import Command, interrupt
 
-from app.db.schemas import AppDesign, InfraConfig, InfraResource
+from app.db.schemas import AppDesign, InfraConfig, InfraResource, COMPUTE_TARGET_BY_LABEL
 from app.llm.factory import get_reasoning_llm
 from app.state import Phase
 from app.observability.logger import get_logger
@@ -145,40 +145,68 @@ def _derive_infra_configs(design: AppDesign, monthly_budget_usd: float | None = 
     baseline = monthly_budget_usd if monthly_budget_usd and monthly_budget_usd > 0 else 20.0
 
     decisions = design.infrastructure_derivation_table or {"app": "compute"}
+    # The derivation table's `resource` text comes from Person 2's design-time LLM
+    # call, which only ever names Lambda — it runs before an infra option (and
+    # therefore a compute target) is even chosen. Detect which line item is the
+    # actual compute resource so it can be swapped to EC2 for cost_optimized;
+    # everything else (DynamoDB, S3, ...) is left exactly as derived.
+    def is_compute(resource_desc: str) -> bool:
+        return any(kw in resource_desc.lower() for kw in ("lambda", "api gateway", "ec2", "fargate"))
+
+    def infer_type(resource_desc: str) -> str:
+        text = resource_desc.lower()
+        for keyword, slug in (("dynamodb", "dynamodb"), ("s3", "s3"), ("rds", "rds"), ("sqs", "sqs")):
+            if keyword in text:
+                return slug
+        return "lambda" if is_compute(text) else "aws"
+
     base_resources = [
-        InfraResource(type="lambda", spec=decision, monthly_cost_usd=0, rationale=resource)
+        InfraResource(type=infer_type(resource), spec=decision, monthly_cost_usd=0, rationale=resource)
         for decision, resource in decisions.items()
     ]
 
     n = max(len(base_resources), 1)
     per_resource_baseline = baseline / n
 
-    def scale(multiplier: float, memory_note: str) -> list[InfraResource]:
-        return [
+    def scale(multiplier: float, label: str, lambda_note: str, ec2_note: str) -> list[InfraResource]:
+        compute_type = COMPUTE_TARGET_BY_LABEL.get(label, "lambda")
+        resources = [
             InfraResource(
-                type=r.type, spec=f"{r.spec} ({memory_note})",
-                monthly_cost_usd=round(per_resource_baseline * multiplier, 2), rationale=r.rationale,
+                type=compute_type if is_compute(r.rationale) else r.type,
+                spec=(
+                    f"{r.spec} ({ec2_note if compute_type == 'ec2' else lambda_note})"
+                    if is_compute(r.rationale) else r.spec
+                ),
+                monthly_cost_usd=round(per_resource_baseline * multiplier, 2),
+                rationale="Amazon EC2 (t3.micro, free tier)" if compute_type == "ec2" and is_compute(r.rationale) else r.rationale,
             )
             for r in base_resources
-        ] or [InfraResource(type="lambda", spec=memory_note, monthly_cost_usd=round(baseline * multiplier, 2), rationale="baseline compute")]
+        ]
+        return resources or [InfraResource(
+            type=compute_type, spec=(ec2_note if compute_type == "ec2" else lambda_note),
+            monthly_cost_usd=round(baseline * multiplier, 2), rationale="baseline compute",
+        )]
 
     return [
         InfraConfig(
-            label="cost_optimized", resources=scale(0.6, "128MB, no provisioned concurrency"),
+            label="cost_optimized",
+            resources=scale(0.6, "cost_optimized", "128MB, no provisioned concurrency", "t3.micro, free tier"),
             total_monthly_usd=round(baseline * 0.6, 2),
             p95_latency_ms=800, scalability_ceiling_rps=20,
-            trade_off_summary="Cheapest — expect cold starts under bursty load.",
+            trade_off_summary="Cheapest — runs on EC2 free tier; expect cold starts under bursty load.",
             compliance_satisfied=[],
         ),
         InfraConfig(
-            label="balanced", resources=scale(1.0, "256MB"),
+            label="balanced",
+            resources=scale(1.0, "balanced", "256MB", "256MB"),
             total_monthly_usd=round(baseline * 1.0, 2),
             p95_latency_ms=400, scalability_ceiling_rps=60,
             trade_off_summary="Best value — moderate cost, moderate latency.",
             compliance_satisfied=[],
         ),
         InfraConfig(
-            label="latency_optimized", resources=scale(2.0, "512MB, provisioned concurrency=1"),
+            label="latency_optimized",
+            resources=scale(2.0, "latency_optimized", "512MB, provisioned concurrency=1", "512MB"),
             total_monthly_usd=round(baseline * 2.0, 2),
             p95_latency_ms=150, scalability_ceiling_rps=150,
             trade_off_summary="Fastest — pays for provisioned concurrency to avoid cold starts.",

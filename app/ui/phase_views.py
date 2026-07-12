@@ -436,19 +436,19 @@ def render_deployment_phase(state: dict, graph, config: dict):
         _render_infra_resources(infra_resources)
 
         st.write("**Review generated app code before deployment:**")
+        st.markdown(f"{len(app_code)} file(s) generated:")
+        for path in sorted(app_code.keys()):
+            st.markdown(f"- `{path}`")
         if persona == Persona.SA:
-            for path, content in app_code.items():
-                with st.expander(path):
-                    lang = "python" if path.endswith(".py") else "yaml" if path.endswith((".yml", ".yaml")) else "text"
-                    st.code(content, language=lang)
-        elif persona == Persona.PM:
-            st.info(f"Your app is ready — {len(app_code)} files generated. Click Deploy to ship it.")
-        else:
-            st.success("Your app is ready to deploy!")
+            with st.expander("View full file contents"):
+                for path, content in sorted(app_code.items()):
+                    with st.expander(path):
+                        lang = "python" if path.endswith(".py") else "yaml" if path.endswith((".yml", ".yaml")) else "text"
+                        st.code(content, language=lang)
 
         approval_button(
             "Deploy application", graph, config, resume_value=True, key="deploy_app",
-            spinner_text="Uploading app code to Lambda and running health checks… this can take a minute",
+            spinner_text="Uploading app code and running health checks… this can take a minute",
         )
         return
 
@@ -471,7 +471,14 @@ def render_deployment_phase(state: dict, graph, config: dict):
             state_key="deploy_provision",
         )
     else:
+        # app_code + infra_resources are both set but there's no app_endpoint
+        # and no pending interrupt — this isn't necessarily "in progress": it's
+        # also what a *failed* deploy attempt looks like (e.g. the health check
+        # timed out) once the interrupt has already been consumed. Surface the
+        # last tool result up front so a real failure doesn't look identical to
+        # "still working" and silently loop the user back to the Deploy button.
         st.info("Deploying application…", icon=":material/rocket_launch:")
+        _show_last_tool_message(state)
         _stalled_nudge(
             state, graph, config, "Please deploy the application now.",
             "Taking longer than expected? The agent may be waiting on a nudge.",
@@ -523,7 +530,7 @@ def render_terraform_plan_confirmation(pending: dict, state: dict, graph, config
             # names the AWS-side stage the user is waiting on instead of a
             # bare spinner with no indication real infrastructure is involved.
             with st.status("Provisioning AWS infrastructure…", expanded=True) as status:
-                st.write("Running `terraform apply` — creating the IAM role, Lambda function, DynamoDB table, S3 bucket, and Secrets Manager entry defined in the plan above.")
+                st.write("Running `terraform apply` — creating the IAM role, compute resource (Lambda or EC2), DynamoDB table, S3 bucket, and Secrets Manager entry defined in the plan above.")
                 ok = _resume_safe(graph, config, True)
                 if ok:
                     status.update(label="Infrastructure provisioned", state="complete")

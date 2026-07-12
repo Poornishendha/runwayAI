@@ -56,6 +56,50 @@ def s3_upload_file(local_path: str, bucket: str, key: str) -> None:
     _client("s3").upload_file(local_path, bucket, key)
 
 
+def ssm_deploy_zip(instance_id: str, bucket: str, key: str, timeout_s: int = 120) -> dict:
+    """Pull the app zip from S3, unpack it into /opt/app, install deps, and
+    (re)start the systemd service — the EC2 equivalent of lambda_update_function_code.
+    Runs over SSM Run Command so no SSH key pair is needed."""
+    ssm = _client("ssm")
+    commands = [
+        f"aws s3 cp s3://{bucket}/{key} /opt/app/app.zip",
+        "unzip -o /opt/app/app.zip -d /opt/app",
+        "pip3.11 install -r /opt/app/requirements.txt --target /opt/app || true",
+        "systemctl restart runwayai-app",
+    ]
+    send = ssm.send_command(
+        InstanceIds=[instance_id],
+        DocumentName="AWS-RunShellScript",
+        Parameters={"commands": commands},
+    )
+    command_id = send["Command"]["CommandId"]
+
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        try:
+            invocation = ssm.get_command_invocation(CommandId=command_id, InstanceId=instance_id)
+        except ssm.exceptions.InvocationDoesNotExist:
+            time.sleep(2)
+            continue
+        status = invocation["Status"]
+        if status in ("Success", "Cancelled", "TimedOut", "Failed"):
+            return {
+                "ok": status == "Success",
+                "status": status,
+                "error": invocation.get("StandardErrorContent") if status != "Success" else None,
+            }
+        time.sleep(2)
+    return {"ok": False, "status": "Timeout", "error": "SSM command did not complete in time"}
+
+
+def ec2_get_public_ip(instance_id: str) -> str | None:
+    resp = _client("ec2").describe_instances(InstanceIds=[instance_id])
+    reservations = resp.get("Reservations", [])
+    if not reservations or not reservations[0].get("Instances"):
+        return None
+    return reservations[0]["Instances"][0].get("PublicIpAddress")
+
+
 def cloudwatch_get_metrics(namespace: str, metric_name: str, dimensions: list[dict], period: int = 60) -> dict:
     """Thin wrapper Person 4 can reuse for their poller; kept here since it lives on the
     same boto3 client pattern as the rest of this module."""

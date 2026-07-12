@@ -22,3 +22,8 @@ variable "provisioned_concurrency" {
   type    = number
   default = {{ provisioned_concurrency }}
 }
+
+variable "compute_type" {
+  type    = string
+  default = "{{ compute_type }}" # "lambda" or "ec2"
+}

@@ -1,3 +1,4 @@
+{% if compute_type == "lambda" %}
 resource "aws_cloudwatch_log_group" "app" {
   name              = "/aws/lambda/${var.session_id}-${var.stack_name}"
   retention_in_days = 14
@@ -39,6 +40,14 @@ resource "aws_lambda_function_url" "app" {
   authorization_type = "NONE" # POC demo endpoint; add AWS_IAM or a Cognito authorizer before any real use
 }
 
+resource "aws_lambda_permission" "url_public" {
+  statement_id           = "AllowPublicFunctionUrl"
+  action                 = "lambda:InvokeFunctionUrl"
+  function_name          = aws_lambda_function.app.function_name
+  principal              = "*"
+  function_url_auth_type = "NONE"
+}
+
 {% if provisioned_concurrency > 0 %}
 resource "aws_lambda_alias" "live" {
   name             = "live"
@@ -51,4 +60,5 @@ resource "aws_lambda_provisioned_concurrency_config" "app" {
   qualifier                         = aws_lambda_alias.live.name
   provisioned_concurrent_executions = var.provisioned_concurrency
 }
+{% endif %}
 {% endif %}

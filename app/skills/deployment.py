@@ -1,6 +1,7 @@
-"""Package + deploy the generated app to the provisioned Lambda, then health-check it
-(docs/tasks.md P3-7, P3-8 — adapted: zip-to-S3-to-Lambda instead of docker_build_push
-to ECR + deploy_to_ec2/ecs/lambda, since the only compute target in this POC is Lambda).
+"""Package + deploy the generated app to the provisioned compute target (Lambda or
+EC2, see app/db/schemas.py:COMPUTE_TARGET_BY_LABEL), then health-check it
+(docs/tasks.md P3-7, P3-8 — adapted: zip-to-S3 artifact deployment for both
+targets instead of docker_build_push to ECR).
 """
 import io
 import os
@@ -87,17 +88,52 @@ def deploy_to_lambda(app_code: dict[str, str], session_id: str, stack_name: str 
     aws_mcp.lambda_update_function_code(function_name, bucket, key)
     result = aws_mcp.lambda_wait_active(function_name)
 
-    function_url = outputs.get("function_url") or aws_mcp.lambda_get_function_url(function_name)
+    app_url = outputs.get("app_url") or outputs.get("function_url") or aws_mcp.lambda_get_function_url(function_name)
     return {
         "ok": result["ok"],
         "function_name": function_name,
-        "function_url": function_url,
+        "app_url": app_url,
+        "error": result.get("error"),
+    }
+
+
+def deploy_to_ec2(app_code: dict[str, str], session_id: str, stack_name: str = "app") -> dict:
+    """Upload the packaged app to S3, then pull + restart it on the provisioned EC2
+    instance over SSM Run Command (no SSH key pair needed). Requires
+    `run_terraform('apply', ...)` to have already run (instance + bucket must exist)."""
+    outputs = get_terraform_outputs(session_id, stack_name)
+    instance_id = outputs.get("ec2_instance_id")
+    bucket = outputs.get("artifacts_bucket") or os.getenv(_ARTIFACTS_BUCKET_ENV)
+    if not instance_id or not bucket:
+        raise RuntimeError(
+            "No terraform outputs found — run run_terraform('apply', ...) before deploying code."
+        )
+
+    zip_bytes = package_app_zip(app_code)
+    key = f"ec2-code/{session_id}/{stack_name}.zip"
+
+    with tempfile.NamedTemporaryFile(suffix=".zip", delete=False) as f:
+        f.write(zip_bytes)
+        local_path = f.name
+    try:
+        aws_mcp.s3_upload_file(local_path, bucket, key)
+    finally:
+        os.unlink(local_path)
+
+    result = aws_mcp.ssm_deploy_zip(instance_id, bucket, key)
+
+    app_url = outputs.get("app_url")
+    return {
+        "ok": result["ok"],
+        "instance_id": instance_id,
+        "app_url": app_url,
         "error": result.get("error"),
     }
 
 
 def app_health_check(function_url: str, retries: int = 20, interval_s: int = 3) -> dict:
-    """GET {function_url}health — Lambda cold starts can take a few seconds on first hit."""
+    """GET {function_url}health — Lambda cold starts (or EC2 boot/service restart) can
+    take a few seconds on first hit."""
     import time
     import httpx
 
@@ -152,7 +188,8 @@ def deploy_application(
     decision = interrupt({"type": "deploy_confirmation"})
 
     if decision is True:
-        result = deploy_to_lambda(app_code, session_id)
+        deploy_fn = deploy_to_ec2 if "ec2_instance_id" in infra_resources else deploy_to_lambda
+        result = deploy_fn(app_code, session_id)
         if not result.get("ok"):
             return Command(update={
                 "messages": [ToolMessage(
@@ -160,7 +197,7 @@ def deploy_application(
                 )],
             })
 
-        health = app_health_check(result["function_url"])
+        health = app_health_check(result["app_url"])
         if not health.get("ok"):
             return Command(update={
                 "messages": [ToolMessage(

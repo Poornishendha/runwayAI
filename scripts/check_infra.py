@@ -1,7 +1,7 @@
 """
 List all AWS resources for a provisioned session so you can confirm they were
-actually created (Lambda, DynamoDB table, S3 artifacts bucket, Secrets Manager
-entry, SNS topic, Function URL).
+actually created (Lambda or EC2 compute, DynamoDB table, S3 artifacts bucket,
+Secrets Manager entry, SNS topic, Function URL / app URL).
 
 Usage:
     python scripts/check_infra.py <session_id> [stack_name]
@@ -48,12 +48,15 @@ def check_session(session_id: str, stack_name: str = "app") -> None:
     secret_name = f"{prefix}-secrets"
     topic_name = f"{prefix}-alerts"
     role_name = f"{prefix}-lambda-role"
+    ec2_role_name = f"{prefix}-ec2-role"
 
     print(f"\n=== Session: {session_id} (stack: {stack_name}) ===")
 
     lam = boto3.client("lambda", region_name=region)
+    found_lambda = False
     try:
         fn = lam.get_function(FunctionName=lambda_name)
+        found_lambda = True
         cfg = fn["Configuration"]
         print(f"[OK] Lambda function       : {lambda_name}  (State={cfg['State']}, CodeSize={cfg['CodeSize']}B)")
         try:
@@ -62,7 +65,32 @@ def check_session(session_id: str, stack_name: str = "app") -> None:
         except ClientError:
             print("     Function URL            : NOT FOUND")
     except ClientError:
-        print(f"[--] Lambda function       : {lambda_name}  NOT FOUND")
+        pass
+
+    ec2 = boto3.client("ec2", region_name=region)
+    found_ec2 = False
+    try:
+        resp = ec2.describe_instances(
+            Filters=[
+                {"Name": "tag:Name", "Values": [prefix]},
+                {"Name": "instance-state-name", "Values": ["pending", "running", "stopping", "stopped"]},
+            ]
+        )
+        instances = [i for r in resp.get("Reservations", []) for i in r.get("Instances", [])]
+        if instances:
+            found_ec2 = True
+            for inst in instances:
+                iid = inst["InstanceId"]
+                state = inst["State"]["Name"]
+                public_ip = inst.get("PublicIpAddress")
+                print(f"[OK] EC2 instance          : {iid}  (State={state}, PublicIP={public_ip})")
+                if public_ip:
+                    print(f"     App URL                : http://{public_ip}:8000")
+    except ClientError as e:
+        print(f"[??] EC2 instance          : lookup failed ({e})")
+
+    if not found_lambda and not found_ec2:
+        print(f"[--] Compute (Lambda/EC2)  : {prefix}  NOT FOUND")
 
     ddb = boto3.client("dynamodb", region_name=region)
     try:
@@ -95,11 +123,16 @@ def check_session(session_id: str, stack_name: str = "app") -> None:
         print(f"[--] SNS topic             : {topic_name}  NOT FOUND")
 
     iam = boto3.client("iam", region_name=region)
-    try:
-        iam.get_role(RoleName=role_name)
-        print(f"[OK] IAM role              : {role_name}")
-    except ClientError:
-        print(f"[--] IAM role              : {role_name}  NOT FOUND")
+    found_role = False
+    for candidate in (role_name, ec2_role_name):
+        try:
+            iam.get_role(RoleName=candidate)
+            print(f"[OK] IAM role              : {candidate}")
+            found_role = True
+        except ClientError:
+            pass
+    if not found_role:
+        print(f"[--] IAM role              : {role_name} / {ec2_role_name}  NOT FOUND")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,82 @@
+{% if compute_type == "ec2" %}
+# Free-tier compute path: t3.micro/t2.micro + Amazon Linux 2023, no ALB/NAT so
+# there's no extra always-on cost beyond the instance itself. Code is deployed
+# post-apply by app/skills/deployment.py (same zip-to-S3 artifact deployment.py
+# already builds for Lambda) via SSM Run Command — no SSH keys to manage.
+data "aws_ami" "al2023" {
+  most_recent = true
+  owners      = ["amazon"]
+
+  filter {
+    name   = "name"
+    values = ["al2023-ami-*-x86_64"]
+  }
+}
+
+resource "aws_security_group" "app" {
+  name        = "${var.session_id}-${var.stack_name}-ec2-sg"
+  description = "Allow inbound app traffic on 8000 and outbound to AWS APIs"
+
+  ingress {
+    description = "App HTTP"
+    from_port   = 8000
+    to_port     = 8000
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  egress {
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+}
+
+resource "aws_instance" "app" {
+  ami                    = data.aws_ami.al2023.id
+  instance_type          = "t3.micro" # free-tier eligible (t2.micro in regions without t3)
+  iam_instance_profile   = aws_iam_instance_profile.ec2_app.name
+  vpc_security_group_ids = [aws_security_group.app.id]
+
+  # Bootstraps the runtime + a placeholder systemd service. deployment.py
+  # overwrites /opt/app's contents and restarts the service via SSM once the
+  # generated app code is ready — mirrors the Lambda path's placeholder.zip.
+  user_data = <<-EOF
+    #!/bin/bash
+    # Some AL2023 AMI builds don't ship amazon-ssm-agent pre-installed despite
+    # AWS docs implying it's always there — confirmed via console output
+    # ("Unit file amazon-ssm-agent.service does not exist"). Without it,
+    # deployment.py's SSM Run Command deploy path can't reach the instance
+    # (shows up as SendCommand's InvalidInstanceId).
+    dnf install -y amazon-ssm-agent
+    systemctl enable --now amazon-ssm-agent
+    dnf install -y python3.11 python3.11-pip unzip
+    mkdir -p /opt/app
+    cat > /etc/systemd/system/runwayai-app.service <<'UNIT'
+    [Unit]
+    Description=RunwayAI generated app
+    After=network.target
+
+    [Service]
+    WorkingDirectory=/opt/app
+    ExecStart=/usr/bin/python3.11 -m uvicorn main:app --host 0.0.0.0 --port 8000
+    Restart=always
+
+    [Install]
+    WantedBy=multi-user.target
+    UNIT
+    systemctl daemon-reload
+    systemctl enable runwayai-app
+  EOF
+
+  # Without this, a user_data edit updates Terraform state but the already-
+  # running instance never reboots to pick it up (AWS doesn't re-run
+  # user_data on existing instances) — silent no-op that looks like success.
+  user_data_replace_on_change = true
+
+  tags = {
+    Name = "${var.session_id}-${var.stack_name}"
+  }
+}
+{% endif %}

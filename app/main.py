@@ -27,8 +27,16 @@ st.set_page_config(
 
 # ── Session init ──────────────────────────────────────────────────────────────
 
+# st.session_state is wiped on a browser refresh (it only lives in server
+# memory for that connection), so a session_id generated fresh here every
+# time would orphan an in-progress/deployed session and bounce the user back
+# to persona selection. Round-trip session_id (and persona) through the URL
+# query string instead, which survives a refresh — restoring the same
+# LangGraph thread instead of starting a new empty one.
 if "session_id" not in st.session_state:
-    st.session_state.session_id = str(uuid.uuid4())
+    qp_session_id = st.query_params.get("session_id")
+    st.session_state.session_id = qp_session_id or str(uuid.uuid4())
+    st.query_params["session_id"] = st.session_state.session_id
 
 # Create any missing Qdrant collections once per browser session (not on
 # every Streamlit rerun, which would otherwise hit Qdrant on every click).
@@ -48,7 +56,7 @@ if "graph" not in st.session_state:
     st.session_state.graph = build_orchestrator(checkpointer=cp)
 
 if "persona" not in st.session_state:
-    st.session_state.persona = None
+    st.session_state.persona = st.query_params.get("persona")
 
 graph = st.session_state.graph
 session_id = st.session_state.session_id
@@ -67,6 +75,7 @@ if not st.session_state.persona:
                 st.caption(PERSONA_DESCRIPTIONS[persona])
                 if st.button("Select", key=f"persona_{persona.value}", use_container_width=True):
                     st.session_state.persona = persona.value
+                    st.query_params["persona"] = persona.value
                     st.rerun()
     st.stop()
 
@@ -106,6 +115,7 @@ with st.sidebar:
     if st.button("Start Over", type="secondary"):
         for key in list(st.session_state.keys()):
             del st.session_state[key]
+        st.query_params.clear()
         st.rerun()
 
 # ── Get current agent state ───────────────────────────────────────────────────

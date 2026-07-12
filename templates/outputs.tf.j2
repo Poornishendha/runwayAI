@@ -1,3 +1,4 @@
+{% if compute_type == "lambda" %}
 output "lambda_function_name" {
   value = aws_lambda_function.app.function_name
 }
@@ -5,6 +6,21 @@ output "lambda_function_name" {
 output "function_url" {
   value = aws_lambda_function_url.app.function_url
 }
+
+output "app_url" {
+  value = aws_lambda_function_url.app.function_url
+}
+{% endif %}
+
+{% if compute_type == "ec2" %}
+output "ec2_instance_id" {
+  value = aws_instance.app.id
+}
+
+output "app_url" {
+  value = "http://${aws_instance.app.public_ip}:8000"
+}
+{% endif %}
 
 output "dynamodb_table_name" {
   value = aws_dynamodb_table.app_table.name
@@ -14,9 +30,11 @@ output "artifacts_bucket" {
   value = aws_s3_bucket.artifacts.bucket
 }
 
+{% if compute_type == "lambda" %}
 output "log_group_name" {
   value = aws_cloudwatch_log_group.app.name
 }
+{% endif %}
 
 output "secrets_arn" {
   value = aws_secretsmanager_secret.app_secrets.arn

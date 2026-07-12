@@ -2,6 +2,7 @@ resource "aws_sns_topic" "alerts" {
   name = "${var.session_id}-${var.stack_name}-alerts"
 }
 
+{% if compute_type == "lambda" %}
 resource "aws_cloudwatch_metric_alarm" "lambda_errors" {
   alarm_name          = "${var.session_id}-${var.stack_name}-errors"
   comparison_operator = "GreaterThanThreshold"
@@ -33,3 +34,22 @@ resource "aws_cloudwatch_metric_alarm" "lambda_throttles" {
   }
   alarm_actions = [aws_sns_topic.alerts.arn]
 }
+{% endif %}
+
+{% if compute_type == "ec2" %}
+resource "aws_cloudwatch_metric_alarm" "ec2_status_check" {
+  alarm_name          = "${var.session_id}-${var.stack_name}-status-check-failed"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 1
+  metric_name         = "StatusCheckFailed"
+  namespace           = "AWS/EC2"
+  period              = 300
+  statistic           = "Maximum"
+  threshold           = 0
+  alarm_description   = "EC2 instance status check failure"
+  dimensions = {
+    InstanceId = aws_instance.app.id
+  }
+  alarm_actions = [aws_sns_topic.alerts.arn]
+}
+{% endif %}

@@ -96,12 +96,12 @@ def eval_generated_hcl(rendered_files: dict[str, str], workspace_dir: str | Path
     checks: list[CheckResult] = []
 
     required = {
-        "backend.tf", "variables.tf", "iam.tf", "lambda.tf", "dynamodb.tf",
+        "backend.tf", "variables.tf", "iam.tf", "lambda.tf", "ec2.tf", "dynamodb.tf",
         "storage.tf", "secrets.tf", "monitoring.tf", "outputs.tf",
     }
     missing = required - rendered_files.keys()
     checks.append(CheckResult(
-        "all 9 template files rendered", not missing,
+        "all 10 template files rendered", not missing,
         f"missing: {sorted(missing)}" if missing else "",
     ))
 
@@ -112,11 +112,25 @@ def eval_generated_hcl(rendered_files: dict[str, str], workspace_dir: str | Path
             f"found: {unresolved}" if unresolved else "",
         ))
 
+    # Exactly one of lambda.tf/ec2.tf renders non-empty per stack — which template
+    # files are jinja-gated on `compute_type` (see templates/lambda.tf.j2, ec2.tf.j2).
     lambda_tf = rendered_files.get("lambda.tf", "")
-    checks.append(CheckResult(
-        "lambda.tf ignores out-of-band code updates",
-        "ignore_changes" in lambda_tf and "filename" in lambda_tf,
-    ))
+    ec2_tf = rendered_files.get("ec2.tf", "")
+    if lambda_tf.strip():
+        checks.append(CheckResult(
+            "lambda.tf ignores out-of-band code updates",
+            "ignore_changes" in lambda_tf and "filename" in lambda_tf,
+        ))
+    elif ec2_tf.strip():
+        checks.append(CheckResult(
+            "ec2.tf defines the app instance and security group",
+            "aws_instance" in ec2_tf and "aws_security_group" in ec2_tf,
+        ))
+    else:
+        checks.append(CheckResult(
+            "compute template rendered (lambda.tf or ec2.tf)", False,
+            "both lambda.tf and ec2.tf rendered empty",
+        ))
 
     secrets_tf = rendered_files.get("secrets.tf", "")
     checks.append(CheckResult(
@@ -158,18 +172,24 @@ def eval_terraform_plan(plan_result: dict) -> EvalResult:
 # ── Deployment: deploy + health check ────────────────────────────────────
 
 def eval_deployment(deploy_result: dict, health_result: dict | None = None) -> EvalResult:
-    """Checks the dicts returned by app/skills/deployment.py:deploy_to_lambda
-    and app_health_check."""
+    """Checks the dicts returned by app/skills/deployment.py:deploy_to_lambda /
+    deploy_to_ec2 and app_health_check. Both deploy functions return the same
+    shape except for their compute-specific identifier key (function_name vs
+    instance_id), so this checks whichever one is present rather than assuming
+    Lambda."""
     checks: list[CheckResult] = []
 
-    checks.append(CheckResult("lambda code update succeeded", deploy_result.get("ok", False), deploy_result.get("error", "") or ""))
-    checks.append(CheckResult("function_name present", bool(deploy_result.get("function_name"))))
-    checks.append(CheckResult("function_url present", bool(deploy_result.get("function_url"))))
+    checks.append(CheckResult("code update succeeded", deploy_result.get("ok", False), deploy_result.get("error", "") or ""))
+    checks.append(CheckResult(
+        "compute identifier present (function_name or instance_id)",
+        bool(deploy_result.get("function_name") or deploy_result.get("instance_id")),
+    ))
+    checks.append(CheckResult("app_url present", bool(deploy_result.get("app_url"))))
 
     if health_result is not None:
         checks.append(CheckResult("health check passed", health_result.get("ok", False), health_result.get("error", "") or ""))
 
-    return _run_checks("deployment.deploy_to_lambda", checks)
+    return _run_checks("deployment.deploy_to_lambda_or_ec2", checks)
 
 
 # ── Dispatcher, mirrors the run_eval() naming used for Person 2/4 skills ──

@@ -71,6 +71,15 @@ class InfraConfig(BaseModel):
     compliance_satisfied: list[str]
 
 
+# Single source of truth for which compute target each infra option provisions
+# on (app/skills/design.py's option cards + app/skills/provisioning.py's
+# Terraform rendering both read this, so the UI label always matches what
+# actually gets built). cost_optimized -> EC2 free tier (cheapest, no
+# per-invocation cost); balanced/latency_optimized stay on Lambda (faster to
+# iterate, provisioned concurrency has no EC2 equivalent).
+COMPUTE_TARGET_BY_LABEL = {"cost_optimized": "ec2", "balanced": "lambda", "latency_optimized": "lambda"}
+
+
 class SandboxArtifacts(BaseModel):
     docker_compose: str
     env_example: str

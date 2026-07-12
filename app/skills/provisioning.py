@@ -21,7 +21,7 @@ from langchain_core.messages import ToolMessage
 from langgraph.prebuilt import InjectedState
 from langgraph.types import Command, interrupt
 
-from app.db.schemas import InfraConfig, AppDesign
+from app.db.schemas import InfraConfig, AppDesign, COMPUTE_TARGET_BY_LABEL
 from app.mcp import terraform as tf
 from app.observability.logger import get_logger
 
@@ -35,6 +35,7 @@ _TEMPLATE_FILES = [
     "variables.tf.j2",
     "iam.tf.j2",
     "lambda.tf.j2",
+    "ec2.tf.j2",
     "dynamodb.tf.j2",
     "storage.tf.j2",
     "secrets.tf.j2",
@@ -63,6 +64,7 @@ def generate_hcl(infra_config: InfraConfig, app_design: AppDesign, session_id: s
         "backend_key": f"{session_id}/{stack_name}/terraform.tfstate",
         "lambda_memory_mb": _MEMORY_BY_LABEL.get(infra_config.label, 256),
         "provisioned_concurrency": _PROVISIONED_CONCURRENCY_BY_LABEL.get(infra_config.label, 0),
+        "compute_type": COMPUTE_TARGET_BY_LABEL.get(infra_config.label, "lambda"),
     }
 
     out_dir = workspace_dir(session_id, stack_name)
