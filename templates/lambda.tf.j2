@@ -1,0 +1,54 @@
+resource "aws_cloudwatch_log_group" "app" {
+  name              = "/aws/lambda/${var.session_id}-${var.stack_name}"
+  retention_in_days = 14
+}
+
+resource "aws_lambda_function" "app" {
+  function_name = "${var.session_id}-${var.stack_name}"
+  role          = aws_iam_role.lambda_exec.arn
+  handler       = "main.handler"
+  runtime       = "python3.12"
+  memory_size   = var.lambda_memory_mb
+  timeout       = 30
+
+  # Code is pushed post-apply by app/skills/deployment.py (docker_build_push / package_app_zip
+  # -> S3 -> lambda update-function-code). Terraform owns the function *shape*, not its code,
+  # so `terraform apply` doesn't need the zip to exist yet — this placeholder inline zip just
+  # satisfies the resource's required code source on first create.
+  filename         = "${path.module}/placeholder.zip"
+  source_code_hash = filebase64sha256("${path.module}/placeholder.zip")
+
+  environment {
+    variables = {
+      DYNAMODB_TABLE     = aws_dynamodb_table.app_table.name
+      APP_SECRET_ARN     = aws_secretsmanager_secret.app_secrets.arn
+      POWERTOOLS_SERVICE_NAME = var.stack_name
+    }
+  }
+
+  depends_on = [aws_cloudwatch_log_group.app, aws_iam_role_policy.lambda_permissions]
+
+  lifecycle {
+    # Terraform must not fight with deployment.py's out-of-band update-function-code calls.
+    ignore_changes = [filename, source_code_hash]
+  }
+}
+
+resource "aws_lambda_function_url" "app" {
+  function_name      = aws_lambda_function.app.function_name
+  authorization_type = "NONE" # POC demo endpoint; add AWS_IAM or a Cognito authorizer before any real use
+}
+
+{% if provisioned_concurrency > 0 %}
+resource "aws_lambda_alias" "live" {
+  name             = "live"
+  function_name    = aws_lambda_function.app.function_name
+  function_version = aws_lambda_function.app.version
+}
+
+resource "aws_lambda_provisioned_concurrency_config" "app" {
+  function_name                     = aws_lambda_function.app.function_name
+  qualifier                         = aws_lambda_alias.live.name
+  provisioned_concurrent_executions = var.provisioned_concurrency
+}
+{% endif %}

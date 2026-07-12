@@ -1,3 +1,10 @@
 .env
 .claude
 __pycache__/
+.venv/
+.local/
+.terraform_workspaces/
+.sandbox_out/
+*.tfstate
+*.tfstate.*
+.terraform/

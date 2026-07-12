@@ -1,0 +1,24 @@
+variable "session_id" {
+  type    = string
+  default = "{{ session_id }}"
+}
+
+variable "stack_name" {
+  type    = string
+  default = "{{ stack_name }}"
+}
+
+variable "aws_region" {
+  type    = string
+  default = "{{ aws_region }}"
+}
+
+variable "lambda_memory_mb" {
+  type    = number
+  default = {{ lambda_memory_mb }}
+}
+
+variable "provisioned_concurrency" {
+  type    = number
+  default = {{ provisioned_concurrency }}
+}

@@ -2,11 +2,15 @@ from langchain_openai import ChatOpenAI
 from langgraph.prebuilt import create_react_agent
 from langgraph.checkpoint.memory import MemorySaver
 
+from app.skills.sandbox import SANDBOX_SKILLS
+from app.skills.provisioning import PROVISIONING_SKILLS
+from app.skills.deployment import DEPLOYMENT_SKILLS
+
 # Each person appends their @tool functions to this list before build_orchestrator() is called.
 # Person 2: requirements + design skills
-# Person 3: sandbox + provisioning + deployment skills
+# Person 3: sandbox + provisioning + deployment skills (registered below)
 # Person 4: monitoring + optimization skills
-ALL_SKILLS: list = []
+ALL_SKILLS: list = [*SANDBOX_SKILLS, *PROVISIONING_SKILLS, *DEPLOYMENT_SKILLS]
 
 _llm = ChatOpenAI(model="gpt-4o", temperature=0)
 
