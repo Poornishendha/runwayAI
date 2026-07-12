@@ -1,5 +1,6 @@
 from typing import TypedDict, Optional, Annotated
 from langgraph.graph.message import add_messages
+from langgraph.managed.is_last_step import RemainingSteps
 from app.db.schemas import (
     AppRequirements, AppDesign, InfraConfig,
     SandboxArtifacts, Recommendation,
@@ -24,6 +25,7 @@ class AgentState(TypedDict):
 
     # conversation history (LangGraph managed)
     messages:            Annotated[list, add_messages]
+    remaining_steps:     RemainingSteps  # required by create_react_agent's ReAct loop
 
     # short-term memory (app/context/memory/short_term.py compact_history)
     conversation_summary: Optional[str]   # running summary of "older" messages

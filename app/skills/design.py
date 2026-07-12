@@ -1,13 +1,17 @@
 """Application design skill (Phase 2 of the product flow).
 
-Exposes one agent tool:
-    design_application — called only after the user has explicitly clicked
+Exposes two agent tools:
+    design_application    — called only after the user has explicitly clicked
     "Start Application Design" in the UI (see app/ui/phase_views.py). Builds
     a structured AppDesign from the confirmed AppRequirements, pauses for
     approval (same interrupt()/Command pattern as requirements.py), then
     commits it to graph state and advances the phase to SANDBOX.
 
-SKILLS = [design_application]  <- picked up by app/skills/registry.py
+    derive_infra_options  — P2-6 placeholder (see docstring below), runs
+    automatically once the phase reaches INFRA_SELECT and pauses for the
+    user's infra pick before advancing to DEPLOYMENT.
+
+SKILLS = [design_application, derive_infra_options]  <- picked up by app/skills/registry.py
 """
 from typing import Annotated
 
@@ -16,7 +20,7 @@ from langchain_core.messages import ToolMessage
 from langgraph.prebuilt import InjectedState
 from langgraph.types import Command, interrupt
 
-from app.db.schemas import AppDesign
+from app.db.schemas import AppDesign, InfraConfig, InfraResource
 from app.llm.factory import get_reasoning_llm
 from app.state import Phase
 from app.observability.logger import get_logger
@@ -55,6 +59,15 @@ def design_application(
     call this on your own initiative, even right after requirements are
     confirmed. Design generation is a deliberate, user-triggered step.
     """
+    if state.get("app_design") is not None:
+        return Command(update={
+            "messages": [ToolMessage(
+                content="Design was already approved earlier — do not regenerate it. "
+                        "Call build_sandbox next if the user wants to proceed.",
+                tool_call_id=tool_call_id,
+            )],
+        })
+
     requirements = state.get("app_requirements")
     if requirements is None:
         logger.warning("design_application called with no confirmed app_requirements in state")
@@ -72,7 +85,12 @@ def design_application(
     # Design benefits from more deliberate reasoning than the main
     # conversational loop — uses config.yaml's `reasoning_llm` (falls back
     # to the standard llm until a reasoning model is configured).
-    structured_llm = get_reasoning_llm().with_structured_output(AppDesign)
+    # method="function_calling" (rather than the default strict json_schema
+    # mode) because AppDesign has open-ended dict[str, str] fields (file_tree,
+    # data_models, infrastructure_derivation_table) — OpenAI's strict schema
+    # mode requires fixed/enumerated properties on every object and rejects
+    # arbitrary-key dicts outright.
+    structured_llm = get_reasoning_llm().with_structured_output(AppDesign, method="function_calling")
     design: AppDesign = structured_llm.invoke(
         DESIGN_PROMPT.format(requirements=requirements.model_dump_json(indent=2))
     )
@@ -108,4 +126,129 @@ def design_application(
     })
 
 
-SKILLS = [design_application]
+def _derive_infra_configs(design: AppDesign, monthly_budget_usd: float | None = None) -> list[InfraConfig]:
+    """Deterministic placeholder for P2-6 (docs/tasks.md) — turns the design's
+    infrastructure_derivation_table into 3 InfraConfig options. Person 2 owns
+    the real gpt-4o-driven version; this keeps Phase 4 unblocked for Person 3's
+    provisioning/deployment work (app/skills/provisioning.py) in the meantime.
+    Swap this function out once the real one ships — InfraConfig is the only
+    contract provisioning.py depends on.
+
+    Costs are scaled off the user's stated monthly_budget_usd (falling back to
+    a $20 baseline if it's missing) rather than a fixed $20 regardless of what
+    the user actually said. `baseline` is the TOTAL target for the "balanced"
+    option — split evenly across however many resources the design derives —
+    not a per-resource cost, otherwise a 3-resource design multiplies the
+    user's stated budget by 3x (e.g. $20 budget -> $36/$60/$120 shown instead
+    of $12/$20/$40), which is what was happening before this fix.
+    """
+    baseline = monthly_budget_usd if monthly_budget_usd and monthly_budget_usd > 0 else 20.0
+
+    decisions = design.infrastructure_derivation_table or {"app": "compute"}
+    base_resources = [
+        InfraResource(type="lambda", spec=decision, monthly_cost_usd=0, rationale=resource)
+        for decision, resource in decisions.items()
+    ]
+
+    n = max(len(base_resources), 1)
+    per_resource_baseline = baseline / n
+
+    def scale(multiplier: float, memory_note: str) -> list[InfraResource]:
+        return [
+            InfraResource(
+                type=r.type, spec=f"{r.spec} ({memory_note})",
+                monthly_cost_usd=round(per_resource_baseline * multiplier, 2), rationale=r.rationale,
+            )
+            for r in base_resources
+        ] or [InfraResource(type="lambda", spec=memory_note, monthly_cost_usd=round(baseline * multiplier, 2), rationale="baseline compute")]
+
+    return [
+        InfraConfig(
+            label="cost_optimized", resources=scale(0.6, "128MB, no provisioned concurrency"),
+            total_monthly_usd=round(baseline * 0.6, 2),
+            p95_latency_ms=800, scalability_ceiling_rps=20,
+            trade_off_summary="Cheapest — expect cold starts under bursty load.",
+            compliance_satisfied=[],
+        ),
+        InfraConfig(
+            label="balanced", resources=scale(1.0, "256MB"),
+            total_monthly_usd=round(baseline * 1.0, 2),
+            p95_latency_ms=400, scalability_ceiling_rps=60,
+            trade_off_summary="Best value — moderate cost, moderate latency.",
+            compliance_satisfied=[],
+        ),
+        InfraConfig(
+            label="latency_optimized", resources=scale(2.0, "512MB, provisioned concurrency=1"),
+            total_monthly_usd=round(baseline * 2.0, 2),
+            p95_latency_ms=150, scalability_ceiling_rps=150,
+            trade_off_summary="Fastest — pays for provisioned concurrency to avoid cold starts.",
+            compliance_satisfied=[],
+        ),
+    ]
+
+
+@tool
+def derive_infra_options(
+    state: Annotated[dict, InjectedState],
+    tool_call_id: Annotated[str, InjectedToolCallId],
+) -> Command:
+    """Derive 3 infrastructure options (cost/balanced/latency) from the approved
+    AppDesign and pause for the user to pick one in the Phase 4 UI.
+
+    Call this automatically once the phase becomes INFRA_SELECT — no explicit
+    user click starts this step, only the final selection is a real gate.
+    """
+    if state.get("selected_infra") is not None:
+        return Command(update={
+            "messages": [ToolMessage(
+                content="Infrastructure was already selected — do not call this again. "
+                        "Call provision_infrastructure next.",
+                tool_call_id=tool_call_id,
+            )],
+        })
+
+    design = state.get("app_design")
+    if design is None:
+        return Command(update={
+            "messages": [ToolMessage(
+                content="No approved app_design yet — design must be approved before deriving infra options.",
+                tool_call_id=tool_call_id,
+            )],
+        })
+
+    requirements = state.get("app_requirements")
+    stated_budget = getattr(requirements, "monthly_budget_usd", None)
+    options = _derive_infra_configs(design, monthly_budget_usd=stated_budget)
+
+    decision = interrupt({
+        "type": "infra_options_confirmation",
+        "options": [o.model_dump() for o in options],
+        # Surfaced so the UI can show whether pricing came from the user's
+        # actual stated budget or the $20 fallback (only used if
+        # app_requirements is missing entirely — never overrides a real value).
+        "budget_source": "user" if stated_budget else "fallback",
+        "budget_used_usd": stated_budget or 20.0,
+    })
+
+    selected = next((o for o in options if o.label == decision), None)
+    if selected is None:
+        logger.info(f"No matching infra option for decision={decision!r} — staying in INFRA_SELECT")
+        return Command(update={
+            "messages": [ToolMessage(
+                content="No valid infra option selected yet.", tool_call_id=tool_call_id,
+            )],
+        })
+
+    logger.info(f"Infra option {selected.label!r} selected — advancing to DEPLOYMENT (provisioning)")
+    return Command(update={
+        "infra_options": options,
+        "selected_infra": selected,
+        "phase": Phase.DEPLOYMENT,
+        "messages": [ToolMessage(
+            content=f"Infra option '{selected.label}' selected. Provisioning infrastructure now.",
+            tool_call_id=tool_call_id,
+        )],
+    })
+
+
+SKILLS = [design_application, derive_infra_options]

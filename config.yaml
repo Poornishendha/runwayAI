@@ -15,7 +15,7 @@ llm:
   model: gpt-4o-mini
   temperature: 0.2
 
-reasoning_llm: gpt-o4
+reasoning_llm:
   # Used for tasks that benefit from deeper reasoning than the main
   # conversational loop — currently app/skills/design.py's
   # design_application. Model is intentionally left blank: fill it in once
@@ -23,8 +23,8 @@ reasoning_llm: gpt-o4
   # reasoning_effort setting). If left blank, get_reasoning_llm() falls
   # back to the main `llm` config above, so nothing breaks either way.
   provider: OPENAI
-  model: ""  # TODO: set your reasoning model here
-  reasoning_effort: "high"  # none | low | medium | high | xhigh (model-dependent)
+  model: gpt-4o-mini
+  reasoning_effort:  # gpt-4o-mini isn't a reasoning-tier model — leave blank, only set for o-series/GPT-5 "Thinking" models
 
 agent:
   max_tool_calls: 5

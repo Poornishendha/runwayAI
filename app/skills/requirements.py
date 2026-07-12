@@ -60,6 +60,20 @@ def extract_app_requirements(
     AWS region, and any compliance needs. Do not call this on the very
     first user message — gather more detail first.
     """
+    # Guard against re-extraction once requirements are already confirmed —
+    # a confused model re-calling this instead of design_application should
+    # get an immediate, cheap correction instead of burning an LLM call and
+    # re-triggering a confirmation the user already gave.
+    if state.get("app_requirements") is not None:
+        return Command(update={
+            "messages": [ToolMessage(
+                content="Requirements were already confirmed earlier in this conversation. "
+                        "Do not call extract_app_requirements again — call design_application instead "
+                        "if the user has asked to start the design phase.",
+                tool_call_id=tool_call_id,
+            )],
+        })
+
     # state["messages"] holds LangChain message objects (HumanMessage,
     # AIMessage, ToolMessage, ...) once they've passed through the graph's
     # add_messages reducer — flatten them into a plain-text transcript.

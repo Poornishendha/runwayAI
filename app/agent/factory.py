@@ -7,41 +7,46 @@ Companion files:
 from langgraph.prebuilt import create_react_agent
 from langgraph.checkpoint.memory import MemorySaver
 
-from app.skills.sandbox import SANDBOX_SKILLS
-from app.skills.provisioning import PROVISIONING_SKILLS
-from app.skills.deployment import DEPLOYMENT_SKILLS
-
 from app.llm.factory import get_llm
 from app.skills.registry import get_all_skills
 from app.context.memory.short_term import compact_history
 from app.observability.logger import get_logger
+from app.state import AgentState
 
 logger = get_logger(__name__)
-# Each person appends their @tool functions to this list before build_orchestrator() is called.
-# Person 2: requirements + design skills
-# Person 3: sandbox + provisioning + deployment skills (registered below)
-# Person 4: monitoring + optimization skills
-ALL_SKILLS: list = [*SANDBOX_SKILLS, *PROVISIONING_SKILLS, *DEPLOYMENT_SKILLS]
-
-_llm = ChatOpenAI(model="gpt-4o", temperature=0)
+# Tools are collected from every app/skills/*.py module's `SKILLS` list by
+# get_all_skills() (see app/skills/registry.py) — no manual list to maintain here.
 
 SYSTEM_PROMPT = """You are RunwayAI, an agentic infrastructure platform.
 You help users go from a project idea to a live, monitored AWS application.
 
-You work through 6 phases in order:
-1. REQUIREMENTS  — gather all app + infra requirements via conversation
-2. DESIGN        — design the application and derive infrastructure from it
-3. SANDBOX       — generate app code + Docker Compose for local testing
-4. INFRA_SELECT  — list 3 infra options; user selects one; provision it
-5. DEPLOYMENT    — deploy the app to provisioned infra
+You work through 6 phases in order, each driven by a specific tool call —
+the phase ONLY advances when you actually CALL that tool, never by describing
+the outcome in a plain chat reply:
+1. REQUIREMENTS  — gather details via conversation, then call extract_app_requirements
+2. DESIGN        — after the user explicitly asks to start design, call design_application
+3. SANDBOX       — call build_sandbox, then confirm_sandbox_ready once the user says they're ready
+4. INFRA_SELECT  — call derive_infra_options; the user's pick resumes it
+5. DEPLOYMENT    — call provision_infrastructure, then deploy_application
 6. MONITORING    — monitor metrics and surface optimization recommendations
+
+CRITICAL: Several of these tools call interrupt() and pause the graph waiting
+for a UI button click. Every reply you send that says something is
+"confirmed", "approved", or "moving to the next phase" WITHOUT an actual tool
+call in that same turn is a lie to the user — nothing has actually happened
+and the phase has not advanced. If the user says "yes"/"confirm"/"proceed" in
+response to something you already asked, and a tool call is what's needed
+next, call that tool immediately instead of just acknowledging in text.
 
 Rules:
 - Ask one clarifying question at a time during requirements gathering
+- Once you have enough detail (app type, tech stack, API surface, external
+  dependencies, load, data size, compute type, budget, region, compliance),
+  call extract_app_requirements — do not just summarize it in chat
 - Never hardcode AWS credentials — reference Secrets Manager ARNs
 - Never apply infrastructure or deployment changes without explicit user approval
-- Always call run_eval() after extract_app_requirements, design_application, and generate_optimization
-- Always call track_ai_cost() after every LLM call using the response usage_metadata
+- Only call tools that are available to you in this conversation — never
+  attempt to call a tool by name unless it appears in your bound tool list
 """
 
 
@@ -60,4 +65,8 @@ def build_orchestrator(checkpointer=None):
         # without touching the persisted messages state (see
         # app/context/memory/short_term.py for why that distinction matters).
         pre_model_hook=compact_history,
+        # Custom schema so phase outputs (app_requirements, app_design, phase,
+        # etc.) get real state channels — without this, Command(update={...})
+        # writes to those keys are silently dropped by the default AgentState.
+        state_schema=AgentState,
     )

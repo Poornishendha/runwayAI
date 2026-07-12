@@ -127,7 +127,14 @@ try:
                 pending_interrupt = task.interrupts[0].value
                 break
     state["_pending_interrupt"] = pending_interrupt
-except Exception:
+except Exception as e:
+    # Surface this instead of silently falling back to "no pending interrupt" —
+    # that fallback masks real bugs by making a paused graph look un-paused,
+    # which sends the next chat message through graph.invoke() (a fresh run)
+    # instead of resume()'s Command(resume=...), discarding the interrupt and
+    # re-running the paused tool from scratch (visible as an infinite loop of
+    # the same confirmation question).
+    st.error(f"Could not read agent state: {e}")
     state = {"_pending_interrupt": None}
 
 # Ensure trust mode + user identity are reflected in state
@@ -172,4 +179,14 @@ PHASE_RENDERERS = {
 }
 
 renderer = PHASE_RENDERERS.get(current_phase, render_requirements_phase)
-renderer(state, graph, config)
+try:
+    renderer(state, graph, config)
+except Exception as e:
+    # Without this, a failure anywhere in a phase renderer (e.g. the LLM's
+    # generated data not matching a Pydantic schema like InfraConfig) crashes
+    # the whole script run with no visible feedback — the page just looks
+    # like the click did nothing, and the button re-enables on next rerun
+    # with no clue anything went wrong. Surface it instead.
+    st.error(f"Something went wrong rendering this phase: {e}", icon=":material/error:")
+    with st.expander("Details"):
+        st.exception(e)

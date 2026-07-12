@@ -57,7 +57,7 @@ Every write action (terraform apply, deploy, optimization change) is gated behin
                                health, cost)   checkpoints)
 ```
 
-Full design docs live in [docs/](docs/): [summary.md](docs/summary.md) (start here), [detailed-specs.md](docs/detailed-specs.md) (complete spec), [tasks.md](docs/tasks.md) (4-person task breakdown).
+Full design docs live in [docs/](docs/): [summary.md](docs/summary.md) (start here), [detailed-specs.md](docs/detailed-specs.md) (complete spec), [tasks.md](docs/tasks.md) (4-person task breakdown), [DEPLOY_WALKTHROUGH.md](docs/DEPLOY_WALKTHROUGH.md) (step-by-step: tool install → AWS keys → provision → verify → test → destroy, for anyone running this for the first time).
 
 ---
 
@@ -175,10 +175,28 @@ Fill in `.env`:
 - `OPENAI_API_KEY` — only used by other persons' skills; Person 3's skills don't call the LLM
 - `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` — your IAM user's keys
 - `AWS_DEFAULT_REGION` — e.g. `us-east-1`
-- `TF_STATE_BUCKET` — the S3 bucket you already created, for Terraform remote state
-- `TF_LOCK_TABLE` — a DynamoDB table for state locking (create it: `poetry run python scripts/setup_dynamo_tables.py`, or `aws dynamodb create-table --table-name terraform-state-locks --attribute-definitions AttributeName=LockID,AttributeType=S --key-schema AttributeName=LockID,KeyType=HASH --billing-mode PAY_PER_REQUEST`)
+- `TF_STATE_BUCKET` — **must be set to a real, already-existing S3 bucket name** (create one first if you don't have one: `aws s3 mb s3://<your-unique-bucket-name> --region us-east-1`). If this is left blank, `terraform init` fails immediately with `Error: Invalid Value — the value cannot be empty or all whitespace`.
+- `TF_LOCK_TABLE` — a DynamoDB table for state locking, **must actually exist before you provision** or `terraform plan`/`apply` fails with `ResourceNotFoundException` while trying to acquire the state lock. Create it with:
+  ```bash
+  aws dynamodb create-table --table-name terraform-state-locks \
+    --attribute-definitions AttributeName=LockID,AttributeType=S \
+    --key-schema AttributeName=LockID,KeyType=HASH \
+    --billing-mode PAY_PER_REQUEST
+  ```
 - `TF_ARTIFACTS_BUCKET` — a second S3 bucket (or reuse one you have) for Lambda deployment zips
 - `TERRAFORM_LOCAL_PATH` — full path to your local `terraform.exe` if it's not on `PATH`
+
+Double-check both bucket/table names actually match what's in `.env` — a common mistake is saving the right value under a slightly different key name (e.g. typing `S3_TF_STATE_BUCKET` instead of `TF_STATE_BUCKET`), which silently leaves the variable the code reads (`TF_STATE_BUCKET`) empty. Run this sanity check after filling in `.env`:
+```bash
+poetry run python -c "
+from dotenv import load_dotenv; load_dotenv()
+import os
+print('TF_STATE_BUCKET   =', repr(os.getenv('TF_STATE_BUCKET')))
+print('TF_LOCK_TABLE     =', repr(os.getenv('TF_LOCK_TABLE')))
+print('TF_ARTIFACTS_BUCKET =', repr(os.getenv('TF_ARTIFACTS_BUCKET')))
+"
+```
+None of these should print `None` or `''`.
 
 Seed the dummy design bundle that unblocks Person 3 until Person 2's design pipeline lands:
 
@@ -277,11 +295,23 @@ print(app_health_check(result['function_url']))
 
 A `{'ok': True, ...}` from `app_health_check` means you have a live, real AWS endpoint — open `function_url + '/health'` in a browser or `curl` it directly.
 
-### 4. Verify in the AWS console / CLI
+### 4. Verify resources were actually created in AWS
+
+**Preferred — one script, checks everything:**
+
+```bash
+poetry run python scripts/check_infra.py demo-session app
+```
+
+Prints `[OK]` / `[--] NOT FOUND` for the Lambda function (+ Function URL), DynamoDB table, S3 artifacts bucket, Secrets Manager entry, SNS topic, and IAM role. Run it with no arguments (`poetry run python scripts/check_infra.py`) to auto-discover and check every session found in `TF_STATE_BUCKET`.
+
+You'll also see the same information in the app's own UI: once provisioning succeeds, the **"What was created in AWS (terraform outputs)"** expander on the Deploy phase screen lists every resource's real name/ARN — no separate lookup needed if you're driving through the UI.
+
+**Manual / CLI equivalent**, if you want to double-check by hand:
 
 ```bash
 # Lambda exists and is Active
-aws lambda get-function --function-name demo-session-app --query 'Configuration.[State,LastUpdateStatus]'
+aws lambda get-function --function-name demo-session-app --query 'Configuration.[State,LastUpdateStatus,CodeSize]'
 
 # Function URL responds
 aws lambda get-function-url-config --function-name demo-session-app --query FunctionUrl --output text
@@ -301,9 +331,45 @@ aws ce get-cost-and-usage --time-period Start=$(date +%Y-%m-01),End=$(date +%Y-%
 
 Or just open the AWS Console → Lambda → `demo-session-app` → check it's Active, click the Function URL, and watch **Monitor → Logs** for live invocations as you `curl` it.
 
-### 5. Clean up — always do this after a demo
+**Important:** `CodeSize` in the Lambda config should be several MB (the app code + its `fastapi`/`mangum` dependencies), not ~1KB — a 1KB `CodeSize` means only the placeholder stub was deployed and `deploy_application` hasn't successfully shipped real app code yet.
 
-**Do not just delete resources by hand in the console** — use `terraform destroy` so Terraform's own state stays in sync and nothing gets orphaned silently:
+### 5. Test the deployed application end-to-end
+
+1. Get the Function URL — either from `scripts/check_infra.py` output, the UI's "What was created in AWS" expander, or:
+   ```bash
+   aws lambda get-function-url-config --function-name demo-session-app --query FunctionUrl --output text
+   ```
+2. Hit the health check (Lambda cold starts can take a few seconds on the first request):
+   ```bash
+   curl https://<function-url>/health
+   ```
+   Expect `200 OK`.
+3. Exercise the actual generated API routes the same way, e.g.:
+   ```bash
+   curl -X POST https://<function-url>/todos -H "Content-Type: application/json" -d '{"title":"test"}'
+   curl https://<function-url>/todos
+   ```
+4. Tail Lambda logs in another terminal while you `curl`, to confirm invocations are landing:
+   ```bash
+   aws logs tail /aws/lambda/demo-session-app --follow
+   ```
+
+If you're driving through the Streamlit UI instead of the CLI, the live URL is shown directly once deployment finishes: **"Application live: `<url>`"** on the Deploy phase screen.
+
+### 6. Clean up — always do this after a demo
+
+**Do not just delete resources by hand in the console** — use `terraform destroy` (or the wrapper script below) so Terraform's own state stays in sync and nothing gets orphaned silently.
+
+**Preferred — one script, handles versioned S3 buckets automatically:**
+
+```bash
+poetry run python scripts/destroy_infra.py demo-session app   # destroy one session's stack
+poetry run python scripts/destroy_infra.py --all               # destroy every local workspace found under .terraform_workspaces/
+```
+
+This re-runs `terraform init` (to reconnect to remote state), empties the per-session S3 artifacts bucket first (a versioned bucket with objects in it will otherwise block `terraform destroy` with `BucketNotEmpty` — this bites people every time), then runs `terraform destroy -auto-approve`. It never touches the shared backend resources (see note below).
+
+**Manual equivalent:**
 
 ```bash
 python -c "
@@ -314,7 +380,7 @@ print(result['stderr'])
 "
 ```
 
-Then verify nothing was left behind:
+Then verify nothing was left behind (or just re-run `scripts/check_infra.py demo-session app` — every line should read `[--] NOT FOUND`):
 
 ```bash
 aws lambda get-function --function-name demo-session-app                      # should error: ResourceNotFoundException
@@ -327,7 +393,7 @@ aws cloudwatch describe-alarms --alarm-name-prefix demo-session-app          # s
 
 If `terraform destroy` fails partway (e.g. network blip), re-run it — it's idempotent and will pick up where it left off. If it still won't converge, delete the specific stuck resource manually with the AWS CLI and re-run `destroy` so the state file reconciles.
 
-Two S3 buckets are **not** managed by this per-session Terraform stack and won't be touched by `destroy` — they're shared across sessions and you created them yourself: the `TF_STATE_BUCKET` (Terraform remote state) and `TF_ARTIFACTS_BUCKET` (Lambda zips, if you're reusing one). Those are meant to persist; only empty/delete them manually if you're tearing down the whole project, not after each demo.
+Two S3 buckets are **not** managed by this per-session Terraform stack and won't be touched by `destroy` or `scripts/destroy_infra.py` — they're shared across sessions and you created them yourself: the `TF_STATE_BUCKET` (Terraform remote state) and `TF_ARTIFACTS_BUCKET` (Lambda zips, if you're reusing one). Those are meant to persist; only empty/delete them manually if you're tearing down the whole project, not after each demo.
 
 ---
 
@@ -359,7 +425,9 @@ runwayai/
 │       ├── phase_views.py      one render_* function per phase
 │       └── monitoring_panel.py metrics dashboard (App / Infra / AI Costs / Recs / Evals)
 ├── scripts/
-│   └── setup_dynamo_tables.py  idempotent DynamoDB table creation
+│   ├── setup_dynamo_tables.py  idempotent DynamoDB table creation
+│   ├── check_infra.py          verify Lambda/DynamoDB/S3/Secrets/SNS/IAM were actually created for a session
+│   └── destroy_infra.py        terraform destroy wrapper — empties versioned S3 buckets first, per-session or --all
 ├── tests/                      unit + integration
 ├── docs/                       design docs, specs, task breakdown
 └── .env.example                all required environment variables

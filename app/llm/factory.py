@@ -17,6 +17,15 @@ from app.observability.logger import get_logger
 
 logger = get_logger(__name__)
 
+# Without an explicit timeout/retry cap, the OpenAI SDK's defaults (up to a
+# 10-minute total timeout, with automatic retries on transient errors) mean a
+# single flaky call can hang silently for minutes with zero visible feedback
+# to the UI — indistinguishable from the app being frozen. Fail fast instead;
+# app/agent/orchestrator_runtime.py's OrchestratorError guard turns this into
+# a visible error rather than a longer silent hang.
+_REQUEST_TIMEOUT_S = 30
+_MAX_RETRIES = 1
+
 
 def get_llm() -> ChatOpenAI:
     """Return the orchestrator LLM based on config.yaml's `llm` block."""
@@ -27,7 +36,10 @@ def get_llm() -> ChatOpenAI:
     logger.info(f"Using LLM provider: {provider}, model: {model}")
 
     if provider.upper() == "OPENAI":
-        return ChatOpenAI(model=model, temperature=temperature)
+        return ChatOpenAI(
+            model=model, temperature=temperature,
+            timeout=_REQUEST_TIMEOUT_S, max_retries=_MAX_RETRIES,
+        )
 
     raise ValueError(f"Unsupported LLM provider: {provider}")
 
@@ -58,7 +70,10 @@ def get_eval_llm() -> ChatOpenAI:
     logger.info(f"Using eval LLM provider: {provider}, model: {model}")
 
     if provider.upper() == "OPENAI":
-        return ChatOpenAI(model=model, temperature=temperature)
+        return ChatOpenAI(
+            model=model, temperature=temperature,
+            timeout=_REQUEST_TIMEOUT_S, max_retries=_MAX_RETRIES,
+        )
 
     raise ValueError(f"Unsupported eval LLM provider: {provider}")
 
@@ -83,7 +98,7 @@ def get_reasoning_llm() -> ChatOpenAI:
     logger.info(f"Using reasoning LLM provider: {provider}, model: {model}, reasoning_effort: {reasoning_effort}")
 
     if provider.upper() == "OPENAI":
-        kwargs = {"model": model}
+        kwargs = {"model": model, "timeout": _REQUEST_TIMEOUT_S, "max_retries": _MAX_RETRIES}
         # NOTE: exact parameter name/support for reasoning effort varies by
         # langchain-openai version and model family — verify against your
         # installed version before relying on this. Passed via

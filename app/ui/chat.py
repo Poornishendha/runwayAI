@@ -1,6 +1,6 @@
 import streamlit as st
 
-from app.agent.orchestrator_runtime import send_message, resume
+from app.agent.orchestrator_runtime import OrchestratorError, send_message, resume
 
 
 def render_chat_history(messages: list):
@@ -42,7 +42,11 @@ def chat_input_box(graph, config: dict, placeholder: str = "Describe your projec
             st.markdown(prompt)
         with st.chat_message("assistant"):
             with st.spinner("Thinking..."):
-                result = send_message(graph, config, prompt)
+                try:
+                    result = send_message(graph, config, prompt)
+                except OrchestratorError as e:
+                    st.error(str(e), icon=":material/error:")
+                    return None
         st.rerun()
         return result
     return None
@@ -60,7 +64,31 @@ def file_uploader_box(graph, config: dict):
     return None, None
 
 
-def approval_button(label: str, graph, config: dict, resume_value=True, key: str = "approve"):
-    if st.button(label, key=key, type="primary"):
-        resume(graph, config, resume_value)
+def approval_button(
+    label: str, graph, config: dict, resume_value=True, key: str = "approve",
+    spinner_text: str = "Working…",
+):
+    """resume() is synchronous and can block for a while (e.g. terraform apply,
+    a Lambda deploy + health check retries) — the spinner is the only signal
+    the user gets that something is happening, so they don't re-click or type
+    into chat instead (which would discard the paused interrupt and restart
+    the tool from scratch — see app/main.py's pending-interrupt handling).
+
+    `disabled` is driven by a session_state flag set the instant the button
+    is clicked (before resume() runs) so a rerun triggered mid-flight (or a
+    slow browser re-render) shows a disabled button rather than one that
+    looks clickable again while work is still in progress."""
+    busy_key = f"_busy_{key}"
+    is_busy = st.session_state.get(busy_key, False)
+
+    if st.button(label, key=key, type="primary", disabled=is_busy):
+        st.session_state[busy_key] = True
+        with st.spinner(spinner_text):
+            try:
+                resume(graph, config, resume_value)
+            except OrchestratorError as e:
+                st.session_state[busy_key] = False
+                st.error(str(e), icon=":material/error:")
+                return
+        st.session_state[busy_key] = False
         st.rerun()

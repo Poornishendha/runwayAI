@@ -13,13 +13,19 @@ import io
 import os
 import zipfile
 from pathlib import Path
+from typing import Annotated
 
 import jinja2
-from langchain_core.tools import tool
+from langchain_core.tools import tool, InjectedToolCallId
+from langchain_core.messages import ToolMessage
+from langgraph.prebuilt import InjectedState
+from langgraph.types import Command, interrupt
 
 from app.db.schemas import InfraConfig, AppDesign
-from app.db.sqlite_store import get_dummy_bundle
 from app.mcp import terraform as tf
+from app.observability.logger import get_logger
+
+logger = get_logger(__name__)
 
 _TEMPLATE_DIR = Path(__file__).parent.parent.parent / "templates"
 _WORKSPACE_ROOT = Path(os.getenv("TF_WORKSPACE_ROOT", ".terraform_workspaces"))
@@ -112,34 +118,104 @@ def get_terraform_outputs(session_id: str, stack_name: str = "app") -> dict:
     return {k: v.get("value") for k, v in parsed.items()}
 
 
-# ── @tool wrappers registered into ALL_SKILLS ────────────────────────────────
-# Until Person 2's design_application/derive_infra_options are live, these read
-# app_design/InfraConfig from the local dummy store (app/db/sqlite_store.py)
-# keyed by session_id, instead of from AgentState. Swap the lookup to AgentState
-# once Person 2 ships — the generate_hcl/run_terraform core functions don't change.
+# ── @tool wrapper registered into ALL_SKILLS ─────────────────────────────────
 
 @tool
-def generate_hcl_tool(session_id: str, infra_label: str, stack_name: str = "app") -> dict:
-    """Generate Terraform HCL for a session's selected infrastructure option.
-    infra_label must be one of: cost_optimized, latency_optimized, balanced."""
-    bundle = get_dummy_bundle(session_id)
-    if not bundle:
-        raise ValueError(
-            f"No design bundle for session_id={session_id!r}. "
-            "Run `python scripts/seed_dummy_infra.py {session_id}` or complete Phase 2 first."
-        )
-    infra_config = next((c for c in bundle["infra_options"] if c.label == infra_label), None)
-    if not infra_config:
-        raise ValueError(f"No infra option labeled {infra_label!r} for session {session_id!r}")
-    rendered = generate_hcl(infra_config, bundle["app_design"], session_id, stack_name)
-    return {"files": list(rendered.keys()), "workspace": str(workspace_dir(session_id, stack_name))}
+def provision_infrastructure(
+    state: Annotated[dict, InjectedState],
+    tool_call_id: Annotated[str, InjectedToolCallId],
+) -> Command:
+    """Generate Terraform HCL for the selected InfraConfig, run init/validate/plan,
+    then pause and surface the plan for human approval before ever calling apply.
+
+    Call this automatically once infra is selected (derive_infra_options sets
+    phase=DEPLOYMENT + selected_infra) — the interrupt() below is the real gate,
+    matching the "NEVER apply infra changes without explicit user approval" rule.
+    """
+    if state.get("infra_resources") is not None:
+        return Command(update={
+            "messages": [ToolMessage(
+                content="Infrastructure was already provisioned — do not call this again. "
+                        "Call deploy_application next.",
+                tool_call_id=tool_call_id,
+            )],
+        })
+
+    design = state.get("app_design")
+    infra_config = state.get("selected_infra")
+    session_id = state.get("session_id")
+    stack_name = "app"
+
+    if design is None or infra_config is None:
+        return Command(update={
+            "messages": [ToolMessage(
+                content="Missing app_design or selected_infra — cannot provision yet.",
+                tool_call_id=tool_call_id,
+            )],
+        })
+
+    rendered = generate_hcl(infra_config, design, session_id, stack_name)
+
+    init_result = run_terraform("init", session_id, stack_name)
+    if not init_result.get("ok"):
+        error = init_result.get("stderr") or init_result.get("stdout")
+        logger.error(f"terraform init failed: {error}")
+        return Command(update={
+            "messages": [ToolMessage(
+                content=f"terraform init failed: {error}",
+                tool_call_id=tool_call_id,
+            )],
+        })
+
+    validate_result = run_terraform("validate", session_id, stack_name)
+    if not validate_result.get("ok"):
+        error = validate_result.get("stderr") or validate_result.get("stdout")
+        logger.error(f"terraform validate failed: {error}")
+        return Command(update={
+            "messages": [ToolMessage(
+                content=f"terraform validate failed: {error}",
+                tool_call_id=tool_call_id,
+            )],
+        })
+
+    plan_result = run_terraform("plan", session_id, stack_name)
+
+    decision = interrupt({
+        "type": "terraform_plan_confirmation",
+        "files": rendered,
+        "plan_output": plan_result.get("stdout") or plan_result.get("stderr") or "",
+    })
+
+    if decision is True:
+        apply_result = run_terraform("apply", session_id, stack_name)
+        if not apply_result.get("ok"):
+            error = apply_result.get("stderr") or apply_result.get("stdout")
+            logger.error(f"terraform apply failed: {error}")
+            return Command(update={
+                "messages": [ToolMessage(
+                    content=f"terraform apply failed: {error}",
+                    tool_call_id=tool_call_id,
+                )],
+            })
+
+        outputs = get_terraform_outputs(session_id, stack_name)
+        logger.info("Infrastructure provisioned — advancing to app deployment")
+        return Command(update={
+            "infra_resources": outputs,
+            "messages": [ToolMessage(
+                content="Infrastructure provisioned. Ready to deploy the application.",
+                tool_call_id=tool_call_id,
+            )],
+        })
+
+    logger.info(f"Terraform plan not approved (decision={decision!r}) — staying in DEPLOYMENT")
+    return Command(update={
+        "messages": [ToolMessage(
+            content="The user rejected the terraform plan — infrastructure not applied.",
+            tool_call_id=tool_call_id,
+        )],
+    })
 
 
-@tool
-def run_terraform_tool(op: str, session_id: str, stack_name: str = "app") -> dict:
-    """Run a terraform operation for a session's stack: init, validate, plan, apply, or destroy.
-    NEVER call op='apply' without explicit prior human approval of the plan output."""
-    return run_terraform(op, session_id, stack_name)
-
-
-PROVISIONING_SKILLS = [generate_hcl_tool, run_terraform_tool]
+PROVISIONING_SKILLS = [provision_infrastructure]
+SKILLS = PROVISIONING_SKILLS  # picked up by app/skills/registry.py

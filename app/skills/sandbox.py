@@ -7,12 +7,19 @@ top later (e.g. to flesh out business logic per endpoint) without changing the
 shape of what's returned (dict[path -> content]).
 """
 import textwrap
+from typing import Annotated
 
-from langchain_core.tools import tool
+from langchain_core.tools import tool, InjectedToolCallId
+from langchain_core.messages import ToolMessage
+from langgraph.prebuilt import InjectedState
+from langgraph.types import Command, interrupt
 
 from app.db.schemas import AppDesign
 from app.db.schemas import SandboxArtifacts
-from app.db.sqlite_store import get_dummy_bundle
+from app.state import Phase
+from app.observability.logger import get_logger
+
+logger = get_logger(__name__)
 
 
 def generate_app_code(app_design: AppDesign) -> dict[str, str]:
@@ -191,27 +198,77 @@ def generate_docker_compose(app_design: AppDesign, app_code: dict[str, str]) -> 
 
 
 # ── @tool wrappers registered into ALL_SKILLS ────────────────────────────────
-# See app/skills/provisioning.py header comment: reads app_design from the
-# local dummy store until Person 2's design_application is live.
 
 @tool
-def generate_app_code_tool(session_id: str) -> dict:
-    """Generate the app code scaffold (FastAPI on Lambda) for a session's approved design."""
-    bundle = get_dummy_bundle(session_id)
-    if not bundle:
-        raise ValueError(f"No design bundle for session_id={session_id!r}. Run scripts/seed_dummy_infra.py first.")
-    return generate_app_code(bundle["app_design"])
+def build_sandbox(
+    state: Annotated[dict, InjectedState],
+    tool_call_id: Annotated[str, InjectedToolCallId],
+) -> Command:
+    """Generate the app code scaffold + docker-compose sandbox from the approved
+    AppDesign and commit them to state for the Phase 3 UI to render.
+
+    Call this automatically as soon as the phase becomes SANDBOX (right after
+    design approval) — no user click is needed to kick this off, only the
+    later "Ready to Deploy" click (confirm_sandbox_ready) gates advancing.
+    """
+    if state.get("sandbox_artifacts") is not None:
+        return Command(update={
+            "messages": [ToolMessage(
+                content="Sandbox artifacts were already generated — do not regenerate them. "
+                        "Call confirm_sandbox_ready if the user says they're ready to deploy.",
+                tool_call_id=tool_call_id,
+            )],
+        })
+
+    design = state.get("app_design")
+    if design is None:
+        return Command(update={
+            "messages": [ToolMessage(
+                content="No approved app_design yet — design must be approved before sandbox generation.",
+                tool_call_id=tool_call_id,
+            )],
+        })
+
+    app_code = generate_app_code(design)
+    artifacts = generate_docker_compose(design, app_code)
+
+    logger.info("Sandbox artifacts generated and committed to state")
+    return Command(update={
+        "app_code": app_code,
+        "sandbox_artifacts": artifacts,
+        "messages": [ToolMessage(
+            content="Sandbox app code + docker-compose generated. Ready for local testing.",
+            tool_call_id=tool_call_id,
+        )],
+    })
 
 
 @tool
-def generate_docker_compose_tool(session_id: str) -> dict:
-    """Generate docker-compose.yml + .env.example + README.sandbox.md for local testing."""
-    bundle = get_dummy_bundle(session_id)
-    if not bundle:
-        raise ValueError(f"No design bundle for session_id={session_id!r}. Run scripts/seed_dummy_infra.py first.")
-    app_code = generate_app_code(bundle["app_design"])
-    artifacts = generate_docker_compose(bundle["app_design"], app_code)
-    return artifacts.model_dump()
+def confirm_sandbox_ready(
+    state: Annotated[dict, InjectedState],
+    tool_call_id: Annotated[str, InjectedToolCallId],
+) -> Command:
+    """Pause for the user's "Ready to Deploy" click in the Phase 3 UI, then
+    advance to Phase 4 (infrastructure selection) on approval."""
+    decision = interrupt({"type": "sandbox_ready_confirmation"})
+
+    if decision is True:
+        logger.info("Sandbox approved as ready — advancing to INFRA_SELECT")
+        return Command(update={
+            "phase": Phase.INFRA_SELECT,
+            "messages": [ToolMessage(
+                content="Sandbox confirmed ready. Deriving infrastructure options.",
+                tool_call_id=tool_call_id,
+            )],
+        })
+
+    logger.info(f"Sandbox not confirmed ready (decision={decision!r}) — staying in SANDBOX")
+    return Command(update={
+        "messages": [ToolMessage(
+            content="The user is not ready to deploy yet.", tool_call_id=tool_call_id,
+        )],
+    })
 
 
-SANDBOX_SKILLS = [generate_app_code_tool, generate_docker_compose_tool]
+SANDBOX_SKILLS = [build_sandbox, confirm_sandbox_ready]
+SKILLS = SANDBOX_SKILLS  # picked up by app/skills/registry.py
