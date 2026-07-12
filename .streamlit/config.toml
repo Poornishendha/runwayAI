@@ -1,0 +1,10 @@
+[server]
+# Streamlit's default file watcher walks every loaded module (including
+# third-party packages like transformers) to look for local source changes.
+# When transformers is present in the venv, that walk triggers its
+# lazy-import mechanism, which fails on optional deps like torchvision
+# (see the ModuleNotFoundError this file exists to work around). Polling
+# mode avoids that module-path walk entirely. Safe to delete once the venv
+# has been rebuilt clean (see pyproject.toml trim) and transformers is
+# confirmed gone.
+fileWatcherType = "poll"

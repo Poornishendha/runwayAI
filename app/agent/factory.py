@@ -1,4 +1,9 @@
-from langchain_openai import ChatOpenAI
+"""Builds the LangGraph orchestrator agent and binds its tools.
+
+Companion files:
+    checkpointer.py         DynamoDB → SQLite → in-memory persistence
+    orchestrator_runtime.py invoke/resume helpers used by app/ui/*
+"""
 from langgraph.prebuilt import create_react_agent
 from langgraph.checkpoint.memory import MemorySaver
 
@@ -6,6 +11,12 @@ from app.skills.sandbox import SANDBOX_SKILLS
 from app.skills.provisioning import PROVISIONING_SKILLS
 from app.skills.deployment import DEPLOYMENT_SKILLS
 
+from app.llm.factory import get_llm
+from app.skills.registry import get_all_skills
+from app.context.memory.short_term import compact_history
+from app.observability.logger import get_logger
+
+logger = get_logger(__name__)
 # Each person appends their @tool functions to this list before build_orchestrator() is called.
 # Person 2: requirements + design skills
 # Person 3: sandbox + provisioning + deployment skills (registered below)
@@ -37,9 +48,16 @@ Rules:
 def build_orchestrator(checkpointer=None):
     """Return a compiled LangGraph agent. Uses MemorySaver if no checkpointer given."""
     cp = checkpointer or MemorySaver()
+    tools = get_all_skills()
+    logger.info(f"Building orchestrator with {len(tools)} skill(s) bound")
     return create_react_agent(
-        model=_llm,
-        tools=ALL_SKILLS,
+        model=get_llm(),
+        tools=tools,
         checkpointer=cp,
         prompt=SYSTEM_PROMPT,
+        # Short-term memory: compacts what the LLM sees once the
+        # conversation grows past config.yaml's memory.summarize_threshold,
+        # without touching the persisted messages state (see
+        # app/context/memory/short_term.py for why that distinction matters).
+        pre_model_hook=compact_history,
     )

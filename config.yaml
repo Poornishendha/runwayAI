@@ -3,35 +3,57 @@ embedder:
   model: text-embedding-3-small
 
 rag:
-  provider: qdrant # qdrant | chroma_db
-
-qdrant:
-  retrieval_mode: hybrid # dense | sparse | hybrid
-  collection_name: codebase
-  batch_size: 50
-
-chroma_db:
-  persist_directory: .chromadb/
-  collection_name: codebase
-
-elasticsearch:
-  url: http://localhost:9200
-  index_name: codebase
+  # Which vector-store backend app/context/*/factory.py should use.
+  # Only "qdrant" is implemented — see app/context/client.py for the
+  # actual 5 collection definitions (this used to duplicate a single
+  # collection_name here, which didn't match RunwayAI's multi-collection
+  # design, so that's been removed in favor of one source of truth in code).
+  provider: qdrant
 
 llm:
   provider: OPENAI
-  model: gpt-4o
+  model: gpt-4o-mini
   temperature: 0.2
+
+reasoning_llm: gpt-o4
+  # Used for tasks that benefit from deeper reasoning than the main
+  # conversational loop — currently app/skills/design.py's
+  # design_application. Model is intentionally left blank: fill it in once
+  # you've picked one (e.g. a GPT-5.x "Thinking"-tier model with a
+  # reasoning_effort setting). If left blank, get_reasoning_llm() falls
+  # back to the main `llm` config above, so nothing breaks either way.
+  provider: OPENAI
+  model: ""  # TODO: set your reasoning model here
+  reasoning_effort: "high"  # none | low | medium | high | xhigh (model-dependent)
 
 agent:
   max_tool_calls: 5
   max_model_calls: 5
 
-# memory layer
+checkpointer:
+  # Which backend app/agent/checkpointer.py's get_checkpointer() should build.
+  # Switching backends (e.g. sqlite <-> dynamodb) is a one-line change here
+  # — no code or env var juggling needed.
+  #   memory   -> in-process only, wiped on every restart (quick tests)
+  #   sqlite   -> local .db file, persists across restarts (default; good for local dev)
+  #   dynamodb -> production backend; needs the table env var set in .env
+  #               (package name still unverified, see docs/tasks.md P1-1 —
+  #               falls back to memory with a warning if it can't be built)
+  provider: sqlite
+  sqlite:
+    path: .checkpoints.db
+  dynamodb:
+    table_env_var: DYNAMO_CHECKPOINT_TABLE
+
+# Short-term memory — see app/context/memory/short_term.py compact_history().
+# Below summarize_threshold messages, the full conversation goes to the LLM
+# unchanged. Above it, everything except the last keep_last_messages gets
+# collapsed into a running summary (the full transcript still stays intact
+# in the checkpoint for the UI and future long-term-memory extraction — only
+# what's SENT to the LLM each turn is compacted).
 memory:
-  persist_directory: .memory/memory.db
-  summarize_threshold: 1000
-  keep_last_messages: 3
+  summarize_threshold: 20   # message count, not tokens
+  keep_last_messages: 6
 
 mcp:
   github:
@@ -60,27 +82,6 @@ mcp:
         "get_file_info"
       ]
     
-  gmailserver:
-    selected_tools:
-      [
-        "send_email",
-        "read_email",
-        "search_emails",
-        "list_emails"
-      ]
-  
-  playwright:
-    selected_tools:
-      [
-        "browser_click",
-        "browser_navigate",
-        "browser_tabs",
-        "browser_fill_form",
-        "browser_select_option",
-        "browser_type",
-        "browser_click"
-      ]
-
 evals:
   provider: OPENAI
   model: gpt-4o-mini

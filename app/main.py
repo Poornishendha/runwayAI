@@ -1,13 +1,14 @@
 import uuid
+from pathlib import Path
 import streamlit as st
 from dotenv import load_dotenv
 
-load_dotenv()
+load_dotenv(Path(__file__).parent.parent / ".env")
 
 from app.state import Phase
 from app.persona import Persona, PERSONA_LABELS, PERSONA_DESCRIPTIONS, persona_from_str
-from app.agents.orchestrator import build_orchestrator
-from app.agents.checkpointer import get_checkpointer, get_thread_config
+from app.agent.factory import build_orchestrator
+from app.agent.checkpointer import get_checkpointer, get_thread_config
 from app.ui.phase_views import (
     render_requirements_phase,
     render_design_phase,
@@ -28,6 +29,19 @@ st.set_page_config(
 
 if "session_id" not in st.session_state:
     st.session_state.session_id = str(uuid.uuid4())
+
+# Create any missing Qdrant collections once per browser session (not on
+# every Streamlit rerun, which would otherwise hit Qdrant on every click).
+# Safe to skip if Qdrant isn't reachable yet — RAG-dependent skills just
+# won't have anything to retrieve until this succeeds.
+if "collections_ready" not in st.session_state:
+    from app.context.client import ensure_collections
+    try:
+        ensure_collections()
+        st.session_state.collections_ready = True
+    except Exception as e:
+        st.session_state.collections_ready = False
+        st.warning(f"Could not verify Qdrant collections (check QDRANT_URL/QDRANT_API_KEY in .env): {e}")
 
 if "graph" not in st.session_state:
     cp = get_checkpointer()
@@ -66,6 +80,20 @@ with st.sidebar:
     st.caption(f"Persona: **{PERSONA_LABELS[persona_from_str(persona)]}**")
     st.divider()
 
+    # Manually-entered user_id, used to scope long-term memory (semantic /
+    # episodic / procedural) across sessions once that's built — there's no
+    # auth system yet, so this is a deliberate stand-in rather than
+    # inferring identity from anything automatic.
+    st.subheader("User")
+    user_id = st.text_input(
+        "User ID",
+        value=st.session_state.get("user_id", ""),
+        placeholder="e.g. your name or email",
+        help="Used to recall your preferences and past sessions once long-term memory is built. Leave blank to skip.",
+    )
+    st.session_state.user_id = user_id
+    st.divider()
+
     st.subheader("Trust Mode")
     trust_mode = st.toggle("Enable Trust Mode", value=False)
     trust_threshold = st.number_input(
@@ -84,14 +112,29 @@ with st.sidebar:
 
 try:
     snapshot = graph.get_state(config)
-    state = snapshot.values if snapshot else {}
-except Exception:
-    state = {}
+    state = dict(snapshot.values) if snapshot else {}
 
-# Ensure trust mode is reflected in state
+    # Check whether the graph is currently paused at an interrupt() call
+    # (e.g. extract_app_requirements waiting for confirmation). LangGraph
+    # exposes pending interrupts on snapshot.tasks[i].interrupts — each
+    # entry's .value is exactly what was passed to interrupt(...) in the
+    # tool. We stash it under "_pending_interrupt" so phase renderers can
+    # show the right confirmation UI instead of the normal chat box.
+    pending_interrupt = None
+    if snapshot:
+        for task in snapshot.tasks:
+            if task.interrupts:
+                pending_interrupt = task.interrupts[0].value
+                break
+    state["_pending_interrupt"] = pending_interrupt
+except Exception:
+    state = {"_pending_interrupt": None}
+
+# Ensure trust mode + user identity are reflected in state
 state["trust_mode"] = trust_mode
 state["trust_threshold_usd"] = trust_threshold
 state["persona"] = persona
+state["user_id"] = user_id
 
 # ── Phase router ──────────────────────────────────────────────────────────────
 

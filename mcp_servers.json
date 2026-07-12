@@ -19,16 +19,6 @@
                 "${FILE_SYSTEM_PERSIST_DIRECTORY}"
             ],
             "transport": "stdio"
-        },
-        "gmailserver": {
-            "command": "npx",
-            "transport": "stdio",
-            "args": ["-y", "@gongrzhe/server-gmail-autoauth-mcp"]
-        }, 
-        "playwright": {
-            "command": "npx",
-            "args": ["-y", "@playwright/mcp@latest"],
-            "transport": "stdio"
-        }
+        } 
     }
 }
