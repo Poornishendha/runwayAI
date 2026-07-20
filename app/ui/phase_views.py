@@ -411,7 +411,6 @@ def render_infra_options_confirmation(pending: dict, state: dict, graph, config:
 
 def render_deployment_phase(state: dict, graph, config: dict):
     st.subheader("Phase 4–5 — Provision & deploy")
-    persona = state.get("persona", "vibecoder")
     app_code = state.get("app_code") or {}
     infra_resources = state.get("infra_resources")
     app_endpoint = state.get("app_endpoint")
@@ -435,16 +434,7 @@ def render_deployment_phase(state: dict, graph, config: dict):
         st.success("Infrastructure provisioned in AWS.", icon=":material/check_circle:")
         _render_infra_resources(infra_resources)
 
-        st.write("**Review generated app code before deployment:**")
-        st.markdown(f"{len(app_code)} file(s) generated:")
-        for path in sorted(app_code.keys()):
-            st.markdown(f"- `{path}`")
-        if persona == Persona.SA:
-            with st.expander("View full file contents"):
-                for path, content in sorted(app_code.items()):
-                    with st.expander(path):
-                        lang = "python" if path.endswith(".py") else "yaml" if path.endswith((".yml", ".yaml")) else "text"
-                        st.code(content, language=lang)
+        st.success("Application code has been generated.", icon=":material/check_circle:")
 
         approval_button(
             "Deploy application", graph, config, resume_value=True, key="deploy_app",

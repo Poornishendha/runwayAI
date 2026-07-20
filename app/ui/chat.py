@@ -35,9 +35,19 @@ def render_chat_history(messages: list):
                 st.markdown(content)
 
 
+MAX_CHAT_INPUT_CHARS = 4000
+
+
 def chat_input_box(graph, config: dict, placeholder: str = "Describe your project..."):
-    """Render st.chat_input and invoke the graph on submit."""
-    if prompt := st.chat_input(placeholder):
+    """Render st.chat_input and invoke the graph on submit.
+
+    max_chars caps what Streamlit will even submit; the empty-after-strip
+    check catches whitespace-only input that would otherwise burn a model
+    call for nothing.
+    """
+    if prompt := st.chat_input(placeholder, max_chars=MAX_CHAT_INPUT_CHARS):
+        if not prompt.strip():
+            return None
         with st.chat_message("user"):
             st.markdown(prompt)
         with st.chat_message("assistant"):

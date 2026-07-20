@@ -81,11 +81,11 @@ def deploy_to_lambda(app_code: dict[str, str], session_id: str, stack_name: str 
         f.write(zip_bytes)
         local_path = f.name
     try:
-        aws_mcp.s3_upload_file(local_path, bucket, key)
+        aws_mcp.s3_upload_file(local_path, bucket, key, session_id, stack_name)
     finally:
         os.unlink(local_path)
 
-    aws_mcp.lambda_update_function_code(function_name, bucket, key)
+    aws_mcp.lambda_update_function_code(function_name, bucket, key, session_id, stack_name)
     result = aws_mcp.lambda_wait_active(function_name)
 
     app_url = outputs.get("app_url") or outputs.get("function_url") or aws_mcp.lambda_get_function_url(function_name)
@@ -116,11 +116,11 @@ def deploy_to_ec2(app_code: dict[str, str], session_id: str, stack_name: str = "
         f.write(zip_bytes)
         local_path = f.name
     try:
-        aws_mcp.s3_upload_file(local_path, bucket, key)
+        aws_mcp.s3_upload_file(local_path, bucket, key, session_id, stack_name)
     finally:
         os.unlink(local_path)
 
-    result = aws_mcp.ssm_deploy_zip(instance_id, bucket, key)
+    result = aws_mcp.ssm_deploy_zip(instance_id, bucket, key, session_id, stack_name)
 
     app_url = outputs.get("app_url")
     return {
